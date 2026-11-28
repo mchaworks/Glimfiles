@@ -81,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var barRow: LinearLayout
     private lateinit var backBtn: View
     private lateinit var moreBtn: View
+    private lateinit var rootView: FrameLayout
+    private var morphMenu: MorphMenu? = null
     private lateinit var selectBtn: TextView
     private val adapter = Adapter()
     private val motion = Swapper(this)
@@ -101,6 +103,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var plus: GlassBar
     private lateinit var island: Island
     private lateinit var topScrim: View
+    private lateinit var topFade: TopFade
+    private lateinit var bottomFade: TopFade
 
     // ---- tokens (same roles as Glimkey's SettingsUi) ----
     private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -138,6 +142,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    morphMenu?.isOpen == true -> morphMenu?.dismiss()
                     selectMode -> endSelect()
                     search.visibility == View.VISIBLE -> hideSearch()
                     cwd == "" -> finish()
@@ -190,6 +195,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun build() {
         val root = FrameLayout(this).apply { setBackgroundColor(pageBg) }
+        rootView = root
 
         // floating glass controls: they stay put while the large title scrolls away (iOS 26/27, ColorOS 17)
         backBtn = circle(R.drawable.ic_back) { up() }
@@ -239,9 +245,13 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(stage, FrameLayout.LayoutParams(-1, -1))
         // soft fades under the controls and above the floating bar (stands in for the progressive blur)
-        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xF4 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
+        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB8 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
+        topFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6)).apply { alpha = 0f }
+        root.addView(topFade, root.indexOfChild(topScrim).let { if (it < 0) root.childCount else it }, FrameLayout.LayoutParams(-1, 120.dp, Gravity.TOP))
         root.addView(topScrim, FrameLayout.LayoutParams(-1, 100.dp, Gravity.TOP))
-        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0xF4 shl 24))) }
+        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0xB8 shl 24))) }
+        bottomFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6), bottom = true)
+        root.addView(bottomFade, FrameLayout.LayoutParams(-1, 130.dp, Gravity.BOTTOM))
         root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
         root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
@@ -276,6 +286,7 @@ class MainActivity : AppCompatActivity() {
             topRow.setPadding(16.dp, s.top + 8.dp, 16.dp, 0)
             headerPad()
             (topScrim.layoutParams as FrameLayout.LayoutParams).height = s.top + 84.dp; topScrim.requestLayout()
+            (topFade.layoutParams as FrameLayout.LayoutParams).height = s.top + 96.dp; topFade.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
             (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp; island.requestLayout()
@@ -372,18 +383,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The floating bar slips away while you scroll down and comes back when you scroll up. */
-    private fun scrollBar(hide: Boolean) {
-        if (hide == scrollHidden || barMode == "select" || barMode == "paste" || bar.visibility != View.VISIBLE) return
-        scrollHidden = hide
-        val y = if (hide) 120.dp.toFloat() else 0f
-        listOf<View>(bar, plus).forEach { v ->
-            v.animate().translationY(y).setDuration(if (hide) 200 else Feel.flow.settleMs).setInterpolator(if (hide) Feel.outEase else Feel.flow).start()
-        }
-    }
+    /** The dock stays where it is while scrolling. */
+    private fun scrollBar(hide: Boolean) {}
 
     private fun updateScrim() {
         val on = list.canScrollVertically(-1)
-        if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
+        if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start(); topFade.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
+        if (on) topFade.pulse(500)
         val lm = list.layoutManager as LinearLayoutManager
         val collapsed = lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
         if (inlineTitle.tag != collapsed) {
@@ -391,6 +397,7 @@ class MainActivity : AppCompatActivity() {
             inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
         }
         glass.forEach { it.pulse(500) }
+        bottomFade.pulse(500)
     }
 
     private fun fade(v: View, show: Boolean) {
@@ -837,8 +844,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Menus of the top buttons grow out of the button itself (container morph) and fold back into it. */
     private fun topMenu(anchor: View, icon: Int, m: List<MenuEntry>) =
-        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, 0xF4), hair, onSurface, errorC, selectedBg, medium)
-            .show(list, 0, 0, anchor, icon)
+        MorphMenu(this, rootView, { stage }, glassFill(), onSurface, errorC, (onSurface and 0x00FFFFFF) or (0x26 shl 24), medium)
+            .also { morphMenu = it }.show(anchor, icon, m)
 
     private fun mainMenu() {
         val m = mutableListOf<MenuEntry>()

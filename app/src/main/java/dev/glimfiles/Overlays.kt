@@ -19,20 +19,14 @@ class GlassMenu(
     private val ctx: Context, private val items: List<MenuEntry>,
     private val fill: Int, private val rim: Int, private val ink: Int, private val danger: Int, private val hl: Int, private val face: Typeface
 ) {
-    /**
-     * [anchor] = the button that opened the menu: the card then morphs out of the button's own rect (and back into it on
-     * close), the way Glimkey's popups grow out of a key. Without an anchor it pops out of the touch point as before.
-     */
-    fun show(parent: View, rawX: Int, rawY: Int, anchor: View? = null, anchorIcon: Int = 0) {
+    fun show(parent: View, rawX: Int, rawY: Int) {
         val dm = ctx.resources.displayMetrics
         val rowH = 48.dp; val pad = 6.dp; val shadow = 14.dp
         val cardW = 236.dp; val cardH = items.size * rowH + pad * 2
         val totalW = cardW + shadow * 2; val totalH = cardH + shadow * 2
-        val radius = 26.dp.toFloat()
-        val animOn = Feel.animationsOn(ctx)
 
         val card = FrameLayout(ctx).apply {
-            background = GradientDrawable().apply { setColor(fill); cornerRadius = radius; setStroke(1.dp, rim) }
+            background = GradientDrawable().apply { setColor(fill); cornerRadius = 26.dp.toFloat(); setStroke(1.dp, rim) }
             elevation = 10.dp.toFloat()
         }
         val light = View(ctx).apply {
@@ -56,65 +50,10 @@ class GlassMenu(
         }
         val pw = PopupWindow(wrap, totalW, totalH, true).apply { setBackgroundDrawable(ColorDrawable(0)); isOutsideTouchable = true }
 
-        // ---- placement ----
-        val px: Int; val py: Int
-        val from = RoundRectState(); val to = RoundRectState(0f, 0f, cardW.toFloat(), cardH.toFloat(), radius)
-        if (anchor != null) {
-            val loc = IntArray(2); anchor.getLocationOnScreen(loc)
-            val aw = anchor.width; val ah = anchor.height
-            val right = loc[0] + aw / 2 > dm.widthPixels / 2
-            val cx = (if (right) loc[0] + aw - cardW else loc[0]).coerceIn(8.dp, maxOf(8.dp, dm.widthPixels - cardW - 8.dp))
-            val below = loc[1] + cardH < dm.heightPixels - 24.dp
-            val cy = (if (below) loc[1] else loc[1] + ah - cardH).coerceIn(0, maxOf(0, dm.heightPixels - cardH))
-            px = cx - shadow; py = cy - shadow
-            val l = (loc[0] - cx).toFloat(); val t = (loc[1] - cy).toFloat()
-            from.l = l; from.t = t; from.r = l + aw; from.b = t + ah; from.radius = ah / 2f
-            if (anchorIcon != 0) card.addView(ImageView(ctx).apply {
-                setImageResource(anchorIcon); setColorFilter(ink); alpha = if (animOn) 1f else 0f; tag = "ic"
-            }, FrameLayout.LayoutParams(22.dp, 22.dp).apply { leftMargin = (l + (aw - 22.dp) / 2f).toInt(); topMargin = (t + (ah - 22.dp) / 2f).toInt() })
-        } else {
-            px = (rawX - cardW / 2 - shadow).coerceIn(0, maxOf(0, dm.widthPixels - totalW))
-            val below = rawY + totalH < dm.heightPixels - 32.dp
-            py = (if (below) rawY - shadow else rawY - totalH + shadow).coerceIn(0, maxOf(0, dm.heightPixels - totalH))
-            card.pivotX = (rawX - px - shadow).toFloat().coerceIn(0f, cardW.toFloat())
-            card.pivotY = if (below) 0f else cardH.toFloat()
-        }
-
-        // ---- close: runs the morph backwards into the button, then [then] ----
-        val cur = RoundRectState()
-        var run: android.animation.ValueAnimator? = null
-        var closing = false
-        val icon = card.findViewWithTag<View>("ic")
-        fun close(then: (() -> Unit)? = null) {
-            if (closing) return
-            closing = true
-            run?.cancel()
-            if (!animOn) { pw.dismiss(); then?.invoke(); return }
-            if (anchor != null) {
-                col.animate().cancel()
-                for (i in 0 until col.childCount) col.getChildAt(i).animate().cancel()
-                col.animate().alpha(0f).setDuration(90).start()
-                icon?.animate()?.alpha(1f)?.setStartDelay(60)?.setDuration(120)?.start()
-                light.animate().cancel(); light.animate().alpha(0f).setDuration(60).start()
-                val start = if (cur.r > cur.l) cur.copy() else to.copy()
-                run = morphContainer(card, start, from, 210L, Feel.outEase, cur) { pw.dismiss(); then?.invoke() }
-            } else {
-                card.animate().cancel()
-                card.animate().scaleX(.8f).scaleY(.8f).alpha(0f).setDuration(120).setInterpolator(Feel.outEase).withEndAction { pw.dismiss(); then?.invoke() }.start()
-            }
-        }
-        pw.setOnDismissListener { anchor?.alpha = 1f }
-        pw.setTouchInterceptor { v, e ->
-            val outside = e.actionMasked == MotionEvent.ACTION_OUTSIDE ||
-                (e.actionMasked == MotionEvent.ACTION_DOWN && (e.x < 0 || e.y < 0 || e.x >= v.width || e.y >= v.height))
-            if (outside) { close(); true } else false
-        }
-
-        // ---- the sliding highlight ----
-        var curRow = -1
+        var cur = -1
         fun point(i: Int) {
-            if (i == curRow) return
-            val first = curRow < 0; curRow = i
+            if (i == cur) return
+            val first = cur < 0; cur = i
             light.animate().cancel()
             if (i < 0) { light.animate().alpha(0f).setDuration(120).start(); return }
             val y = (i * rowH).toFloat()
@@ -122,34 +61,23 @@ class GlassMenu(
             else { light.scaleY = 1.14f; light.animate().translationY(y).scaleY(1f).alpha(1f).setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start() }
         }
         card.setOnTouchListener { _, e ->
-            if (closing) return@setOnTouchListener true
             val i = if (e.y < pad) -1 else ((e.y - pad) / rowH).toInt().let { if (it in items.indices) it else -1 }
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> point(i)
-                MotionEvent.ACTION_UP -> if (i >= 0) close(items[i].act) else point(-1)
+                MotionEvent.ACTION_UP -> if (i >= 0) { val a = items[i].act; pw.dismiss(); a() } else point(-1)
                 MotionEvent.ACTION_CANCEL -> point(-1)
             }
             true
         }
 
-        // ---- open ----
-        if (anchor != null) {
-            anchor.alpha = 0f                       // the card stands in for the button while it is open
-            if (animOn) {
-                col.alpha = 0f
-                for (i in 0 until col.childCount) col.getChildAt(i).apply { alpha = 0f; translationY = -6.dp.toFloat() }
-                run = morphContainer(card, from, to, Feel.pop.settleMs, Feel.pop, cur) { run = null }
-            }
-        } else if (animOn) { card.scaleX = .55f; card.scaleY = .55f; card.alpha = 0f }
+        val px = (rawX - cardW / 2 - shadow).coerceIn(0, maxOf(0, dm.widthPixels - totalW))
+        val below = rawY + totalH < dm.heightPixels - 32.dp
+        val py = (if (below) rawY - shadow else rawY - totalH + shadow).coerceIn(0, maxOf(0, dm.heightPixels - totalH))
+        card.pivotX = (rawX - px - shadow).toFloat().coerceIn(0f, cardW.toFloat())
+        card.pivotY = if (below) 0f else cardH.toFloat()
+        if (Feel.animationsOn(ctx)) { card.scaleX = .55f; card.scaleY = .55f; card.alpha = 0f }
         pw.showAtLocation(parent, Gravity.NO_GRAVITY, px, py)
-        if (anchor != null && animOn) {
-            icon?.animate()?.alpha(0f)?.setDuration(130)?.start()
-            col.animate().alpha(1f).setStartDelay(50).setDuration(120).start()
-            for (i in 0 until col.childCount) col.getChildAt(i).animate().alpha(1f).translationY(0f)
-                .setStartDelay(60L + i * 24L).setDuration(220).setInterpolator(Feel.outEase).start()
-        } else if (anchor == null && animOn) {
-            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
-        }
+        if (Feel.animationsOn(ctx)) card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
     }
 }
 
