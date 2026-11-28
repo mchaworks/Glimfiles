@@ -130,6 +130,7 @@ class Swapper(private val ctx: Context) {
     private var cleanup: (() -> Unit)? = null
     private var textAnim: ValueAnimator? = null
     private var lastText = 0L
+    private var snap: Bitmap? = null
 
     fun swap(host: ViewGroup, dir: BlurDir, kids: () -> List<View>, change: () -> Unit) {
         cleanup?.invoke(); cleanup = null
@@ -138,7 +139,8 @@ class Swapper(private val ctx: Context) {
         val w = host.width; val h = host.height
         // Full-resolution snapshot, parked on the PARENT so it animates on its own. (On the host it inherited the host's
         // own fade and scale, so the old page was invisible at the start and the move looked blurry and cut.)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = snap?.takeIf { !it.isRecycled && it.width == w && it.height == h }?.also { it.eraseColor(0) }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { snap = it }
         host.draw(Canvas(bmp))
         val ghost = ImageView(ctx).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_XY; layout(host.left, host.top, host.right, host.bottom) }
         change()
@@ -154,7 +156,7 @@ class Swapper(private val ctx: Context) {
                 views.forEach { v -> v.fx(1f - Feel.inEase.getInterpolation(x), dir, 1) }
             }
         }
-        val done = { holder.overlay.remove(ghost); views.forEach { it.fx(0f, dir, 1) }; bmp.recycle(); cleanup = null }
+        val done = { holder.overlay.remove(ghost); views.forEach { it.fx(0f, dir, 1) }; cleanup = null }
         a.addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(an: Animator) { if (cleanup != null) done() } })
         cleanup = { a.removeAllListeners(); a.cancel(); done() }
         a.start()

@@ -95,10 +95,11 @@ class MorphMenu(
         var closing = false; var handed = false; var last = 0L; var pending: (() -> Unit)? = null; var frames = 0
 
         /** One frame of the morph for the spring's raw value (slightly <0 on the close undershoot, slightly >1 on the open overshoot). */
-        fun render(raw: Float) {
-            val g = raw.coerceIn(0f, 1f)
-            var l = bl + (fl - bl) * raw; var t = bt + (ft - bt) * raw
-            var r = br + (fr - br) * raw; var b = bb + (fb - bb) * raw
+        fun render(rx: Float, ry: Float = rx) {
+            val g = ((rx + ry) / 2f).coerceIn(0f, 1f)
+            // two springs: width and height travel on different ones, so the blob stretches and wobbles like a drop instead of scaling like a box
+            var l = bl + (fl - bl) * rx; var r = br + (fr - br) * rx
+            var t = bt + (ft - bt) * ry; var b = bb + (fb - bb) * ry
             val w = (r - l).coerceAtLeast(aw * 0.8f); val h = (b - t).coerceAtLeast(ah * 0.8f)
             val mx = (l + r) / 2f; val my = (t + b) / 2f
             l = mx - w / 2f; t = my - h / 2f
@@ -121,7 +122,7 @@ class MorphMenu(
             val shift = if (right) w - cardW else 0f
             col.translationX = shift; light.translationX = shift
             rows.forEachIndexed { i, v ->
-                val s = ((g - 0.38f - i * 0.04f) / 0.5f).coerceIn(0f, 1f)
+                val s = ((g - 0.16f - i * 0.05f) / 0.40f).coerceIn(0f, 1f)
                 v.blurFx(1f - Feel.inEase.getInterpolation(s), BlurDir.UP, 1)
             }
         }
@@ -130,7 +131,8 @@ class MorphMenu(
         root.addView(lay, FrameLayout.LayoutParams(-1, -1))
         card.pulse(2500)
         layer = lay
-        val spring = LiquidMorph.Spring().apply { target = 1f }
+        val sx = LiquidMorph.Spring().apply { target = 1f; stiffness = LiquidMorph.OPEN_X_K; damping = LiquidMorph.OPEN_X_D }
+        val sy = LiquidMorph.Spring().apply { target = 1f; stiffness = LiquidMorph.OPEN_Y_K; damping = LiquidMorph.OPEN_Y_D }
         fun finishClose() {
             root.removeView(lay); layer = null; closer = {}
             anchor.animate().cancel(); anchor.scaleX = 1f; anchor.scaleY = 1f; anchor.alpha = 1f
@@ -139,7 +141,10 @@ class MorphMenu(
         /** The blob has reached the button: the glass dissolves into it while the button springs the last bit back to size. */
         fun handoff() {
             lay.showNeck = false; layer = null; closer = {}
-            anchor.scaleX = 1f; anchor.scaleY = 1f; anchor.alpha = 1f
+            // the button re-forms a touch small and springs out with a visible bounce: the drop landing back in its socket
+            anchor.animate().cancel(); anchor.scaleX = 0.86f; anchor.scaleY = 0.86f; anchor.alpha = 1f
+            val land = SpringInterpolator(0.5f, 24f)
+            anchor.animate().scaleX(1f).scaleY(1f).setDuration(land.settleMs).setInterpolator(land).start()
             card.pulse(600)
             card.animate().alpha(0f).setDuration(120).setInterpolator(Feel.outEase).withEndAction {
                 root.removeView(lay); pending?.invoke()
@@ -151,11 +156,11 @@ class MorphMenu(
                 if (last == 0L) last = ns
                 val dt = ((ns - last) / 1e9f).coerceIn(0f, 0.034f); last = ns
                 frames++
-                spring.step(dt)
-                if (closing && !handed && spring.x <= 0.03f) { handed = true; render(0f); handoff(); return }   // the real button takes over
-                render(spring.x)
-                if (closing || !spring.settled) Choreographer.getInstance().postFrameCallback(this)
-                else { spring.x = spring.target; spring.v = 0f; render(1f) }
+                sx.step(dt); sy.step(dt)
+                if (closing && !handed && maxOf(sx.x, sy.x) <= 0.04f) { handed = true; render(0f); handoff(); return }   // the real button takes over
+                render(sx.x, sy.x)
+                if (closing || !(sx.settled && sy.settled)) Choreographer.getInstance().postFrameCallback(this)
+                else { sx.x = sx.target; sx.v = 0f; sy.x = sy.target; sy.v = 0f; render(1f) }
             }
         }
         closer = close@{ then ->
@@ -163,8 +168,9 @@ class MorphMenu(
             closing = true; pending = then
             light.animate().cancel(); light.animate().alpha(0f).setDuration(60).start()
             if (!animOn) { finishClose(); return@close }
-            spring.target = 0f; spring.stiffness = LiquidMorph.CLOSE_STIFFNESS; spring.damping = LiquidMorph.CLOSE_DAMPING
-            spring.v += LiquidMorph.CLOSE_VELOCITY_HINT; last = 0L
+            sx.target = 0f; sx.stiffness = LiquidMorph.CLOSE_X_K; sx.damping = LiquidMorph.CLOSE_X_D; sx.v += LiquidMorph.CLOSE_VELOCITY_HINT
+            sy.target = 0f; sy.stiffness = LiquidMorph.CLOSE_Y_K; sy.damping = LiquidMorph.CLOSE_Y_D; sy.v += LiquidMorph.CLOSE_VELOCITY_HINT * 1.25f
+            last = 0L
             Choreographer.getInstance().postFrameCallback(frame)
         }
         lay.setOnClickListener { dismiss() }
@@ -192,7 +198,7 @@ class MorphMenu(
         }
 
         // ---- open ----
-        if (!animOn) { spring.x = 1f; frames = 9; render(1f); anchor.alpha = 0f; return }
+        if (!animOn) { sx.x = 1f; sy.x = 1f; frames = 9; render(1f); anchor.alpha = 0f; return }
         render(0f)
         Choreographer.getInstance().postFrameCallback(frame)
     }

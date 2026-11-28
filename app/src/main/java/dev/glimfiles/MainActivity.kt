@@ -139,7 +139,8 @@ class MainActivity : AppCompatActivity() {
     /** Same hue family as the wallpaper-driven accent, so fixed colours stop fighting Material You. */
     private fun tone(c: Int) = MaterialColors.harmonize(c, primary)
     private fun hereDir(p: String) = if (virtual) (File(p).parent ?: int) else cwd
-    private fun sdRoots() = getExternalFilesDirs(null).drop(1).filterNotNull().map { it.path.substringBefore("/Android") }
+    private var sdCache: List<String>? = null
+    private fun sdRoots() = sdCache ?: getExternalFilesDirs(null).drop(1).filterNotNull().map { it.path.substringBefore("/Android") }.also { sdCache = it }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -180,7 +181,7 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onResume() { super.onResume(); if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) else loadHome() }
+    override fun onResume() { super.onResume(); sdCache = null; if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) else loadHome() }
 
     // ---- permission ----
     private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -420,7 +421,7 @@ class MainActivity : AppCompatActivity() {
             inlineTitle.tag = collapsed
             inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
         }
-        glass.forEach { it.pulse(500) }
+        glass.forEach { if (it.isShown && it.alpha > 0.02f) it.pulse(500) }      // hidden buttons (back/select on Browse, the + button) don't re-render the backdrop
         bottomFade.pulse(500)
     }
 
@@ -452,7 +453,7 @@ class MainActivity : AppCompatActivity() {
         val my = ++gen
         navDir = if (path == "") BlurDir.RIGHT else if (cwd == "" || path.startsWith(cwd.trimEnd('/') + "/")) BlurDir.LEFT else BlurDir.RIGHT
         if (path == "") {
-            loadHome()
+            loadHome(true)
             if (cwd == "") { buildRows(); return }
             motion.swap(list, navDir, { listOf(list) }) { cwd = ""; all = emptyList(); sel.clear(); selectMode = false; hideSearch(); buildRows() }
             return
@@ -475,12 +476,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Category counts and the Recents strip come from MediaStore off the main thread; the home page fills in when they land. */
-    private fun loadHome() {
+    private var homeAt = 0L
+    private fun loadHome(force: Boolean = false) {
+        if (!force && catCounts.isNotEmpty() && SystemClock.uptimeMillis() - homeAt < 10_000) return      // resume from a dialog / viewer: no MediaStore sweep
         if (homeBusy) return                         // onCreate + onResume + load("") used to queue three identical MediaStore sweeps
         homeBusy = true
         ex.execute {
             val c = try { Cat.defs.associate { it.id to Cat.count(this, it.id) } } catch (_: Throwable) { emptyMap() }
-            ui.post { homeBusy = false; if (cwd == "" && c != catCounts) { catCounts = c; buildRows() } }
+            ui.post { homeBusy = false; homeAt = SystemClock.uptimeMillis(); if (cwd == "" && c != catCounts) { catCounts = c; buildRows() } }
         }
     }
 
@@ -513,10 +516,11 @@ class MainActivity : AppCompatActivity() {
         } else {
             val by = if (virtual && sort == "name") "date" else sort      // categories read best newest-first
             val blank = cwd == "@all" && query.isEmpty()
-            val l = if (blank) emptyList() else all.filter { (hidden || !it.name.startsWith(".")) && (query.isEmpty() || it.name.contains(query, true)) }
+            val ql = query.lowercase()
+            val l = if (blank) emptyList() else all.filter { (hidden || !it.name.startsWith(".")) && (ql.isEmpty() || it.lname.contains(ql)) }
                 .sortedWith(Comparator { a, b ->
                     if (a.dir != b.dir) (if (a.dir) -1 else 1) else when (by) {
-                        "size" -> b.size.compareTo(a.size); "date" -> b.mtime.compareTo(a.mtime); else -> a.name.compareTo(b.name, true)
+                        "size" -> b.size.compareTo(a.size); "date" -> b.mtime.compareTo(a.mtime); else -> a.lname.compareTo(b.lname)
                     }
                 })
             l.forEach { r += Row(1, e = it) }
@@ -587,7 +591,10 @@ class MainActivity : AppCompatActivity() {
     private fun applySelAll() { for (i in 0 until list.childCount) (list.getChildAt(i) as? RowView)?.applySel(selP) }
 
     /** Breadcrumb as tonal chips: the long "storage / emulated / 0" prefix collapses to "Internal storage" (or "SD card"). */
+    private var crumbKey = ""
     private fun crumbsFor(path: String) {
+        if (crumbKey == path) return
+        crumbKey = path
         crumbs.removeAllViews()
         val segs = path.split("/").filter { it.isNotEmpty() }
         val items = ArrayList<Pair<String, String>>()
@@ -1171,11 +1178,15 @@ class MainActivity : AppCompatActivity() {
             }
             host.addView(ghost, FrameLayout.LayoutParams(row.width, row.height).apply { leftMargin = a[0] - h[0]; topMargin = a[1] - h[1] })
         }
+        var lastBlur = -1f
         fun set(k: Float) {
             dim.alpha = 0.16f * k
             if (Build.VERSION.SDK_INT >= 31) {
-                val r = 14.dp * k
-                rootView.setRenderEffect(if (r > 0.5f) android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP) else null)
+                val r = (14.dp * k / 2f).toInt() * 2f          // 2 px steps: a full-screen blur used to be rebuilt every single frame
+                if (r != lastBlur) {
+                    lastBlur = r
+                    rootView.setRenderEffect(if (r > 0.5f) android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP) else null)
+                }
             }
             ghost?.let { it.scaleX = 1f + 0.03f * k; it.scaleY = 1f + 0.03f * k }
         }

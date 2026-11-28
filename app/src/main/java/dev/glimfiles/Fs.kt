@@ -3,7 +3,10 @@ package dev.glimfiles
 import java.io.File
 import java.io.IOException
 
-data class Entry(val path: String, val name: String, val dir: Boolean, val size: Long, val mtime: Long, val perm: String)
+data class Entry(val path: String, val name: String, val dir: Boolean, val size: Long, val mtime: Long, val perm: String) {
+    /** Lower-cased once, so sorting and searching thousands of rows never re-folds case per comparison. */
+    val lname: String = name.lowercase()
+}
 
 /** Runs a command, as root through `su` when [root] is true. */
 object Sh {
@@ -22,7 +25,26 @@ object Fs {
     private fun ok(r: Pair<Int, String>) { if (r.first != 0) throw IOException(r.second.trim().take(200).ifEmpty { "Operation failed" }) }
     private fun parentWritable(p: String) = File(p).parentFile?.canWrite() == true
 
+    /** One readAttributes per file (java.io needs three stat calls: isDirectory, length, lastModified). Null = fall back to File. */
+    private fun nio(path: String): List<Entry>? = try {
+        val out = ArrayList<Entry>()
+        java.nio.file.Files.newDirectoryStream(java.nio.file.Paths.get(path)).use { ds ->
+            for (p in ds) {
+                val n = p.fileName.toString()
+                try {
+                    val a = java.nio.file.Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java)
+                    val d = a.isDirectory
+                    out += Entry(p.toString(), n, d, if (d) 0 else a.size(), a.lastModifiedTime().toMillis(), "")
+                } catch (_: Exception) {
+                    val f = File(path, n); out += Entry(f.path, n, f.isDirectory, if (f.isDirectory) 0 else f.length(), f.lastModified(), "")
+                }
+            }
+        }
+        out
+    } catch (_: Throwable) { null }
+
     fun list(path: String): List<Entry> {
+        nio(path)?.let { return it }
         val ls = File(path).listFiles()
         if (ls != null) return ls.map { Entry(it.path, it.name, it.isDirectory, if (it.isDirectory) 0 else it.length(), it.lastModified(), "") }
         if (!root) throw IOException("Can't open this folder. Turn on Root to browse protected folders.")

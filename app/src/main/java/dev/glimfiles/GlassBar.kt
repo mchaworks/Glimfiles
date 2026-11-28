@@ -145,6 +145,12 @@ class CheckDot(ctx: Context, private val accent: Int) : View(ctx) {
 }
 private val Float.dp: Float get() = this * Resources.getSystem().displayMetrics.density
 
+private val IMG_EXT = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "svg")
+private val VID_EXT = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp")
+private val AUD_EXT = setOf("mp3", "flac", "wav", "ogg", "m4a", "opus", "aac")
+private val DOC_EXT = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
+private val tileStates = HashMap<Int, Drawable.ConstantState?>()      // vector icons parsed once, not on every bind
+
 /** iOS-Files-style icons: two-tone folder, a page with an extension badge, an image thumbnail, or a coloured tile. */
 class FileIcon(ctx: Context) : View(ctx) {
     private enum class Mode { FOLDER, FILE, TILE }
@@ -168,7 +174,7 @@ class FileIcon(ctx: Context) : View(ctx) {
     fun tile(c: Int, l: String, icon: Int = 0) {
         night = (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         mode = Mode.TILE; color = c; label = l; glyph = ""; key = ""; thumb = null
-        iconDr = if (icon != 0) context.getDrawable(icon)?.mutate()?.also { it.setTint(c) } else null
+        iconDr = if (icon != 0) tileStates.getOrPut(icon) { context.getDrawable(icon)?.constantState }?.newDrawable(context.resources)?.mutate()?.also { it.setTint(c) } else null
         invalidate()
     }
     fun file(e: Entry, night: Boolean) {
@@ -177,11 +183,11 @@ class FileIcon(ctx: Context) : View(ctx) {
         label = ext.take(4).uppercase()
         color = when {
             Archive.isArchive(e.name) -> 0xFFF59E0B.toInt()
-            ext in setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "svg") -> 0xFF22C55E.toInt()
-            ext in setOf("mp4", "mkv", "avi", "mov", "webm", "3gp") -> 0xFFEF4444.toInt()
-            ext in setOf("mp3", "flac", "wav", "ogg", "m4a", "opus", "aac") -> 0xFFA855F7.toInt()
+            ext in IMG_EXT -> 0xFF22C55E.toInt()
+            ext in VID_EXT -> 0xFFEF4444.toInt()
+            ext in AUD_EXT -> 0xFFA855F7.toInt()
             ext == "apk" -> 0xFF10B981.toInt()
-            ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx") -> 0xFFEC4899.toInt()
+            ext in DOC_EXT -> 0xFFEC4899.toInt()
             else -> 0xFF8E8E93.toInt()
         }
         invalidate()
