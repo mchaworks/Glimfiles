@@ -211,8 +211,8 @@ class MainActivity : AppCompatActivity() {
 
         // large title block: first item of the list, so it scrolls with the content
         titleTv = TextView(this).apply { textSize = 34f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
-        sub = TextView(this).apply { textSize = 13.5f; setTextColor(onSurfaceVar); setPadding(21.dp, 0, 20.dp, 4.dp) }
-        crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(10.dp, 0, 14.dp, 4.dp) }
+        sub = TextView(this).apply { textSize = 13.5f; setTextColor(onSurfaceVar); setPadding(21.dp, 0, 20.dp, 10.dp) }
+        crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 2.dp, 16.dp, 8.dp) }
         crumbScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(crumbs) }
         search = EditText(this).apply {
             hint = "Search in this folder"; textSize = 16f; setSingleLine(); visibility = View.GONE
@@ -277,7 +277,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(plus, FrameLayout.LayoutParams(64.dp, 64.dp, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24.dp, 14.dp) })
         glass += bar; glass += plus
 
-        island = Island(this, ColorUtils.setAlphaComponent(surface, 0xF0), hair, onSurface, medium)
+        island = Island(this, { stage }, glassFill(), onSurface, primary, medium)
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 40.dp })
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
@@ -560,20 +560,31 @@ class MainActivity : AppCompatActivity() {
     }
     private fun applySelAll() { for (i in 0 until list.childCount) (list.getChildAt(i) as? RowView)?.applySel(selP) }
 
+    /** Breadcrumb as tonal chips: the long "storage / emulated / 0" prefix collapses to "Internal storage" (or "SD card"). */
     private fun crumbsFor(path: String) {
         crumbs.removeAllViews()
-        val parts = listOf("Browse") + path.split("/").filter { it.isNotEmpty() }
-        var acc = ""
-        parts.forEachIndexed { i, p ->
-            if (i > 0) acc = File(if (acc.isEmpty()) "/" else acc, p).path
-            val target = if (i == 0) "" else acc
-            val last = i == parts.lastIndex
-            if (i > 0) crumbs.addView(TextView(this).apply { text = "›"; setTextColor(onSurfaceVar); textSize = 14f })
+        val segs = path.split("/").filter { it.isNotEmpty() }
+        val items = ArrayList<Pair<String, String>>()
+        items += "Browse" to ""
+        var start = 0; var acc = ""
+        if (segs.size >= 3 && segs[0] == "storage" && segs[1] == "emulated" && segs[2] == "0") { acc = "/storage/emulated/0"; items += "Internal storage" to acc; start = 3 }
+        else if (segs.size >= 2 && segs[0] == "storage" && Regex("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}").matches(segs[1])) { acc = "/storage/${segs[1]}"; items += "SD card" to acc; start = 2 }
+        for (i in start until segs.size) { acc = "$acc/${segs[i]}"; items += segs[i] to acc }
+        items.forEachIndexed { i, (label, target) ->
+            val last = i == items.lastIndex
+            if (i > 0) crumbs.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_chevron); setColorFilter(onSurfaceVar); alpha = .55f
+            }, LinearLayout.LayoutParams(14.dp, 14.dp).apply { setMargins(3.dp, 0, 3.dp, 0) })
             crumbs.addView(TextView(this).apply {
-                text = p; textSize = 13.5f; typeface = if (last) bold else medium; setPadding(8.dp, 6.dp, 8.dp, 6.dp)
-                setTextColor(if (last) onSurface else primary)
-                if (!last) setOnClickListener { load(target) }
-            })
+                text = label; textSize = 13.5f; typeface = if (last) bold else medium; gravity = Gravity.CENTER; maxLines = 1
+                setPadding(14.dp, 0, 14.dp, 0)
+                background = GradientDrawable().apply {
+                    cornerRadius = 17.dp.toFloat()
+                    setColor(if (last) (primary and 0x00FFFFFF) or (0x26 shl 24) else surface)
+                }
+                setTextColor(if (last) primary else onSurface)
+                if (!last) { setOnClickListener { load(target) }; Feel.press(this, 0.94f) }
+            }, LinearLayout.LayoutParams(-2, 34.dp))
         }
         crumbScroll.post { crumbScroll.fullScroll(View.FOCUS_RIGHT) }
     }
@@ -714,31 +725,40 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Browse page: storage card ----
     private inner class StorageCard : LinearLayout(this@MainActivity) {
-        val ttl = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurface) }
-        val free = TextView(context).apply { textSize = 14f; setTextColor(onSurfaceVar) }
-        val note = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
-        val usage = UsageBar(context, primary, primary, hair)
+        val ttl = TextView(context).apply { textSize = 15f; typeface = medium; setTextColor(onSurfaceVar) }
+        val num = TextView(context).apply { textSize = 32f; typeface = bold; setTextColor(onSurface) }
+        val unit = TextView(context).apply { textSize = 15f; typeface = medium; setTextColor(onSurfaceVar); setPadding(5.dp, 0, 0, 0) }
+        val note = TextView(context).apply { textSize = 13f; setTextColor(onSurfaceVar) }
+        val ring = RingView(context, primary, onSurface, onSurfaceVar, bold)
         var key = ""
         init {
-            orientation = VERTICAL
+            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 4.dp, 16.dp, 4.dp) }
-            setPadding(18.dp, 16.dp, 18.dp, 16.dp)
-            background = round(surface, 22)
-            val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; addView(ttl, LayoutParams(0, -2, 1f)); addView(free) }
-            addView(top, LayoutParams(-1, -2))
-            addView(usage, LayoutParams(-1, 6.dp).apply { topMargin = 12.dp })
-            addView(note, LayoutParams(-2, -2).apply { topMargin = 8.dp })
+            setPadding(20.dp, 20.dp, 22.dp, 20.dp)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(ColorUtils.compositeColors((primary and 0x00FFFFFF) or (0x2A shl 24), surface), surface)).apply {
+                cornerRadius = 30.dp.toFloat(); setStroke(1.dp, ColorUtils.setAlphaComponent(primary, 0x22))
+            }
+            addView(ring, LayoutParams(92.dp, 92.dp).apply { marginEnd = 20.dp })
+            val col = LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(ttl)
+                addView(LinearLayout(context).apply { gravity = Gravity.BOTTOM; addView(num); addView(unit, LayoutParams(-2, -2).apply { bottomMargin = 6.dp }) }, LayoutParams(-2, -2).apply { topMargin = 2.dp })
+                addView(note, LayoutParams(-2, -2).apply { topMargin = 4.dp })
+            }
+            addView(col, LayoutParams(0, -2, 1f))
             Feel.press(this, 0.985f)
         }
         fun bind(s: StorageInfo) {
-            ttl.text = s.title; free.text = "${size(s.total - s.used)} free"
+            ttl.text = s.title
+            val fr = size(s.total - s.used); val i = fr.indexOf(' ')
+            num.text = if (i > 0) fr.substring(0, i) else fr; unit.text = (if (i > 0) fr.substring(i + 1) else "") + " free"
             note.text = "${size(s.used)} used of ${size(s.total)}"
             val f = if (s.total > 0) s.used.toFloat() / s.total else 0f
             val k = "${s.path}:${s.used}"
             if (key != k) {
                 val first = key.isEmpty(); key = k
-                if (first && Feel.animationsOn(context)) ValueAnimator.ofFloat(0f, f).apply { duration = 700; interpolator = Feel.outEase; addUpdateListener { usage.frac = it.animatedValue as Float }; start() }
-                else usage.frac = f
+                if (first && Feel.animationsOn(context)) ValueAnimator.ofFloat(0f, f).apply { duration = 900; interpolator = Feel.outEase; addUpdateListener { ring.frac = it.animatedValue as Float }; start() }
+                else ring.frac = f
             }
             setOnClickListener { load(s.path) }
         }
@@ -806,12 +826,12 @@ class MainActivity : AppCompatActivity() {
     /** Extract (all or [only] some entries) or test, with live percent in the capsule, and a password prompt when needed. */
     private fun extractFlow(e: Entry, dest: File, only: Set<String>?, pw: String? = null, test: Boolean = false) {
         val label = if (test) "Testing…" else "Extracting…"
-        island.show(label)
+        island.show(label, true)
         ex.execute {
             var last = -1
             val err: Throwable? = try {
                 Archive.extract(Fs.readable(e.path, cacheDir), dest, pw, only, test) { pct ->
-                    if (pct != last) { last = pct; ui.post { island.update("$label $pct%") } }
+                    if (pct != last) { last = pct; ui.post { island.progress(pct) } }
                 }
                 null
             } catch (t: Throwable) { t }
@@ -871,8 +891,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Compress dialog: name, format, level and (zip) password, with progress in the capsule. */
-    private fun compressDialog() {
-        val items = sel.toList(); val dir = hereDir(items[0]); val base = File(items[0]).nameWithoutExtension
+    private fun compressDialog(items: List<String> = sel.toList()) {
+        val dir = hereDir(items[0]); val base = File(items[0]).nameWithoutExtension
         val fmts = Format.values()
         val levels = listOf("Store" to 0, "Fast" to 1, "Normal" to 5, "Maximum" to 7, "Ultra" to 9)
         fun spinner(names: List<String>, sel0: Int) = Spinner(this).apply {
@@ -901,7 +921,7 @@ class MainActivity : AppCompatActivity() {
                 val f = fmts[fmt.selectedItemPosition]; val level = levels[lvl.selectedItemPosition].second
                 val pass = if (f.password) pw.text.toString().ifEmpty { null } else null
                 val out = File(Fs.uniq(dir, n + f.ext))
-                endSelect()
+                if (selectMode) endSelect()
                 busyP("Compressing…") { prog -> Archive.compress(items, out, f, level, pass, prog) }
             }.setNegativeButton("Cancel", null).show()
     }
@@ -1027,10 +1047,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Like [busy], but the job reports percent, shown live in the capsule. */
     private fun busyP(msg: String, job: ((Int) -> Unit) -> Unit) {
-        island.show(msg)
+        island.show(msg, true)
         ex.execute {
             var last = -1
-            val err = try { job { pct -> if (pct != last) { last = pct; ui.post { island.update("$msg $pct%") } } }; null } catch (e: Exception) { e.message ?: "Error" }
+            val err = try { job { pct -> if (pct != last) { last = pct; ui.post { island.progress(pct) } } }; null } catch (e: Exception) { e.message ?: "Error" }
             ui.post {
                 if (err == null) island.finish("Done") else { island.hideNow(); toast(err) }
                 if (cwd != "") load(cwd) else buildRows()
@@ -1167,6 +1187,8 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Copy", R.drawable.ic_copy) { clip = listOf(e.path); cut = false; refresh() }
         m += MenuEntry("Move", R.drawable.ic_move) { clip = listOf(e.path); cut = true; refresh() }
         m += MenuEntry("Rename", R.drawable.ic_edit) { ask("Rename", e.name) { n -> busy("Renaming…") { Fs.rename(e.path, n) } } }
+        m += MenuEntry("Compress…", R.drawable.ic_compress) { compressDialog(listOf(e.path)) }
+        if (!e.dir && Archive.isArchive(e.name) && !e.name.endsWith(".apk")) m += MenuEntry("Extract…", R.drawable.ic_extract) { archiveMenu(e) }
         if (!e.dir) m += MenuEntry("Share", R.drawable.ic_share) { share(e) }
         if (e.dir) {
             m += MenuEntry("Folder style", R.drawable.ic_palette) { folderStyle(e) }

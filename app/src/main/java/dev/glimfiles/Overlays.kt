@@ -80,36 +80,3 @@ class GlassMenu(
         if (Feel.animationsOn(ctx)) card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
     }
 }
-
-/** Floating capsule at the top for running work (ColorOS 17 Fluid Cloud / Dynamic Island feel). */
-class Island(ctx: Context, fill: Int, rim: Int, ink: Int, face: Typeface) : LinearLayout(ctx) {
-    private val spin = ProgressBar(ctx).apply { isIndeterminate = true }
-    private val label = TextView(ctx).apply { textSize = 14.5f; typeface = face; setTextColor(ink) }
-    private var shown = false
-    private val hideRun = Runnable {
-        shown = false; animate().cancel()
-        animate().translationY(-70.dp.toFloat()).alpha(0f).setDuration(180).setInterpolator(Feel.outEase).withEndAction { if (!shown) visibility = View.GONE }.start()
-    }
-
-    init {
-        orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        setPadding(18.dp, 10.dp, 22.dp, 10.dp)
-        background = GradientDrawable().apply { setColor(fill); cornerRadius = 999f; setStroke(1.dp, rim) }
-        elevation = 8.dp.toFloat()
-        addView(spin, LayoutParams(22.dp, 22.dp).apply { marginEnd = 12.dp })
-        addView(label)
-        visibility = View.GONE
-    }
-
-    fun show(msg: String) {
-        label.text = msg; spin.visibility = View.VISIBLE
-        removeCallbacks(hideRun)
-        if (shown) return
-        shown = true; animate().cancel()
-        visibility = View.VISIBLE; translationY = -70.dp.toFloat(); scaleX = .7f; scaleY = .7f; alpha = 0f
-        animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
-    }
-    fun update(msg: String) { label.text = msg }
-    fun finish(msg: String) { spin.visibility = View.GONE; label.text = msg; removeCallbacks(hideRun); postDelayed(hideRun, 700) }
-    fun hideNow() { removeCallbacks(hideRun); hideRun.run() }
-}

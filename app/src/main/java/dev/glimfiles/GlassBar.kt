@@ -156,11 +156,15 @@ class FileIcon(ctx: Context) : View(ctx) {
 
     fun folder(c: Int, g: String = "") { mode = Mode.FOLDER; color = c; glyph = g; key = ""; thumb = null; invalidate() }
     private var iconDr: Drawable? = null
+    private var iconShade: Drawable? = null
     fun tile(c: Int, l: String, icon: Int = 0) {
         mode = Mode.TILE; color = c; label = l; glyph = ""; key = ""; thumb = null
         iconDr = if (icon != 0) context.getDrawable(icon)?.mutate()?.also { it.setTint(Color.WHITE) } else null
+        iconShade = if (icon != 0) context.getDrawable(icon)?.mutate()?.also { it.setTint(0x55000000) } else null
         invalidate()
     }
+    private val gloss = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clip = Path()
     fun file(e: Entry, night: Boolean) {
         mode = Mode.FILE; this.night = night; glyph = ""; key = e.path; thumb = null
         val ext = e.name.substringAfterLast('.', "").lowercase()
@@ -192,10 +196,24 @@ class FileIcon(ctx: Context) : View(ctx) {
                 if (glyph.isNotEmpty()) { txt.textSize = h * .36f; c.drawText(glyph, w / 2, h * .58f - (txt.ascent() + txt.descent()) / 2, txt) }
             }
             Mode.TILE -> {
-                fill.color = color; r.set(0f, 0f, w, h); c.drawRoundRect(r, 10.dp.toFloat(), 10.dp.toFloat(), fill)
+                // glossy squircle tile: depth gradient, a soft highlight on the top half, a thin inner rim, glyph with a drop shade
+                val rad = w * .30f
+                r.set(0f, 0f, w, h)
+                fill.shader = LinearGradient(0f, 0f, w * .35f, h, lighten(color, .30f), ColorUtilsDark(color, .86f), Shader.TileMode.CLAMP)
+                c.drawRoundRect(r, rad, rad, fill); fill.shader = null
+                c.save(); clip.reset(); clip.addRoundRect(r, rad, rad, Path.Direction.CW); c.clipPath(clip)
+                gloss.shader = LinearGradient(0f, 0f, 0f, h * .62f, 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h * .62f, gloss)
+                gloss.shader = RadialGradient(w * .85f, h * 1.05f, w * .9f, 0x33000000, 0x00000000, Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, gloss); gloss.shader = null
+                c.restore()
+                line.color = 0x40FFFFFF; r.set(0.5f.dp, 0.5f.dp, w - 0.5f.dp, h - 0.5f.dp); c.drawRoundRect(r, rad, rad, line); line.color = 0x33808080
                 val d = iconDr
-                if (d != null) { val z = (h * .56f).toInt(); val x = ((w - z) / 2).toInt(); val y = ((h - z) / 2).toInt(); d.setBounds(x, y, x + z, y + z); d.draw(c) }
-                else { txt.textSize = h * .38f; c.drawText(label, w / 2, h / 2 - (txt.ascent() + txt.descent()) / 2, txt) }
+                if (d != null) {
+                    val z = (h * .58f).toInt(); val x = ((w - z) / 2).toInt(); val y = ((h - z) / 2).toInt()
+                    iconShade?.let { it.setBounds(x, y + 1.5f.dp.toInt(), x + z, y + z + 1.5f.dp.toInt()); it.draw(c) }
+                    d.setBounds(x, y, x + z, y + z); d.draw(c)
+                } else { txt.textSize = h * .38f; c.drawText(label, w / 2, h / 2 - (txt.ascent() + txt.descent()) / 2, txt) }
             }
             Mode.FILE -> {
                 val t = thumb
