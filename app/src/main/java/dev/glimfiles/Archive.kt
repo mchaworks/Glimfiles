@@ -46,7 +46,7 @@ object Archive {
                 return
             }
         }
-        ArchiveStreamFactory().createArchiveInputStream(ins).use { a ->
+        ArchiveStreamFactory().createArchiveInputStream<org.apache.commons.compress.archivers.ArchiveInputStream<org.apache.commons.compress.archivers.ArchiveEntry>>(ins).use { a ->
             while (true) {
                 val e = a.nextEntry ?: break
                 if (!a.canReadEntryData(e)) continue
