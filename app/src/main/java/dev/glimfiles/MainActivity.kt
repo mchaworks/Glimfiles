@@ -46,10 +46,10 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
 
-/** One line of the list: a section header (0), an item (1: file or place), the empty note (2), the title block (3), storage card (5), category tiles (6) or the recents strip (7). */
+/** One line of the list: a section header (0), an item (1: file or place), the empty note (2), the title block (3) or the storage card (5). */
 private class Row(val kind: Int, val text: String = "", val sub: String = "", val e: Entry? = null, val color: Int = 0,
                   val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null, val glyph: String = "", val pin: String? = null,
-                  val data: Any? = null)
+                  val data: Any? = null, val icon: Int = 0)
 
 class MainActivity : AppCompatActivity() {
     private val ex = Executors.newSingleThreadExecutor()
@@ -93,7 +93,6 @@ class MainActivity : AppCompatActivity() {
     private var selAnim: ValueAnimator? = null
     private var renderedCwd = "\u0000"
     private var catCounts: Map<String, Int> = emptyMap()
-    private var recents = listOf<Entry>()
     private var pillIdx = -1
     private lateinit var pill: View
     private lateinit var stage: FrameLayout
@@ -116,7 +115,7 @@ class MainActivity : AppCompatActivity() {
     private val medium: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD
     private val bold: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD
     private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
-    private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0x78 else 0x96)
+    private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0xD4 else 0xE0)
     private val int get() = Environment.getExternalStorageDirectory().path
     private val virtual get() = cwd.startsWith("@")
     /** Same hue family as the wallpaper-driven accent, so fixed colours stop fighting Material You. */
@@ -199,7 +198,7 @@ class MainActivity : AppCompatActivity() {
         topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
         topRow.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
         topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
-        topRow.addView(selectWrap, LinearLayout.LayoutParams(-2, 44.dp).apply { marginEnd = 10.dp })
+        topRow.addView(selectWrap, LinearLayout.LayoutParams(88.dp, 44.dp).apply { rightMargin = 10.dp })
         topRow.addView(circle(R.drawable.ic_more) { mainMenu() }, LinearLayout.LayoutParams(44.dp, 44.dp))
 
         // large title block: first item of the list, so it scrolls with the content
@@ -231,17 +230,16 @@ class MainActivity : AppCompatActivity() {
                 updateScrim()
             }
         })
-        // page colour + soft colour blobs + list: this whole stage is what the glass refracts
+        // flat page + list: this stage is what the glass refracts
         stage = FrameLayout(this).apply {
             setBackgroundColor(pageBg)
-            addView(Ambient(context, primary, mc(MR.attr.colorTertiary, 0xFFFF8A65.toInt()), mc(MR.attr.colorSecondary, 0xFF9C7BFF.toInt()), if (night) .34f else .27f), FrameLayout.LayoutParams(-1, -1))
             addView(list, FrameLayout.LayoutParams(-1, -1))
         }
         root.addView(stage, FrameLayout.LayoutParams(-1, -1))
         // soft fades under the controls and above the floating bar (stands in for the progressive blur)
-        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB0 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
+        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xF4 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
         root.addView(topScrim, FrameLayout.LayoutParams(-1, 100.dp, Gravity.TOP))
-        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0x99 shl 24))) }
+        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0xF4 shl 24))) }
         root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
         root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
@@ -250,7 +248,7 @@ class MainActivity : AppCompatActivity() {
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
         bar.enableSlide(barRow, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         pill = View(this).apply {
-            background = GradientDrawable().apply { setColor(ColorUtils.setAlphaComponent(primary, 0x2A)); cornerRadius = 999f; setStroke(1.dp, ColorUtils.setAlphaComponent(primary, 0x44)) }
+            background = GradientDrawable().apply { setColor(ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
             alpha = 0f
         }
         bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
@@ -274,8 +272,8 @@ class MainActivity : AppCompatActivity() {
             val s = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             topInset = s.top
             topRow.setPadding(16.dp, s.top + 8.dp, 16.dp, 0)
-            headerBox.setPadding(0, s.top + 60.dp, 0, 0)
-            (topScrim.layoutParams as FrameLayout.LayoutParams).height = s.top + 92.dp; topScrim.requestLayout()
+            headerPad()
+            (topScrim.layoutParams as FrameLayout.LayoutParams).height = s.top + 84.dp; topScrim.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
             (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp; island.requestLayout()
@@ -305,7 +303,7 @@ class MainActivity : AppCompatActivity() {
         val mode = when { selectMode -> "select"; clip.isNotEmpty() && real -> "paste"; else -> "nav" }
         val plusOn = mode == "nav" && real
         setPlus(plusOn)
-        (bar.layoutParams as FrameLayout.LayoutParams).marginEnd = if (plusOn) 98.dp else 24.dp; bar.requestLayout()
+        (bar.layoutParams as FrameLayout.LayoutParams).rightMargin = if (plusOn) 98.dp else 24.dp; bar.requestLayout()
         val tab = when { search.visibility == View.VISIBLE || cwd == "@all" -> 2; cwd == "@recent" -> 1; else -> 0 }
         val items = when (mode) {
             "select" -> listOf(
@@ -322,8 +320,6 @@ class MainActivity : AppCompatActivity() {
                 item(R.drawable.ic_home, "Browse", active = tab == 0) { if (search.visibility == View.VISIBLE) hideSearch(); load("") },
                 item(R.drawable.ic_clock, "Recents", active = tab == 1) { if (search.visibility == View.VISIBLE) hideSearch(); load("@recent") },
                 item(R.drawable.ic_search, "Search", active = tab == 2) { searchTap() },
-                if (cwd == "") item(R.drawable.ic_sort, "Sort") { sortMenu() }
-                else item(if (grid) R.drawable.ic_list else R.drawable.ic_grid, "View") { toggleGrid() },
             )
         }
         val fill = { barRow.removeAllViews(); items.forEach { barRow.addView(it) } }
@@ -449,8 +445,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadHome() {
         ex.execute {
             val c = try { Cat.defs.associate { it.id to Cat.count(this, it.id) } } catch (_: Throwable) { emptyMap() }
-            val r = try { Cat.list(this, "recent", 14) } catch (_: Throwable) { emptyList() }
-            ui.post { if (cwd == "" && (c != catCounts || r != recents)) { catCounts = c; recents = r; buildRows() } }
+            ui.post { if (cwd == "" && c != catCounts) { catCounts = c; buildRows() } }
         }
     }
 
@@ -462,8 +457,8 @@ class MainActivity : AppCompatActivity() {
         if (cwd == "") {
             val st = try { StatFs(int).let { StorageInfo("Internal storage", it.totalBytes - it.availableBytes, it.totalBytes, int) } } catch (_: Exception) { null }
             if (st != null) r += Row(5, data = st)
-            r += Row(6, data = CatInfo(catCounts))
-            if (recents.isNotEmpty()) { r += Row(0, "Recents"); r += Row(7, data = recents) }
+            r += Row(0, "Categories")
+            Cat.defs.forEach { d -> r += Row(1, d.label, color = tone(d.color), icon = d.icon, value = catCounts[d.id]?.toString(), act = { load("@" + d.id) }) }
             r += Row(0, "Locations")
             sdRoots().forEach { s -> r += Row(1, "SD card", free(s), color = tone(0xFFF59E0B.toInt()), act = { load(s) }) }
             r += Row(1, "Device root", "/", color = tone(0xFF8E8E93.toInt()), act = { load("/") })
@@ -518,6 +513,8 @@ class MainActivity : AppCompatActivity() {
         }
     }, false)
 
+    private fun headerPad() = headerBox.setPadding(0, topInset + if (cwd == "") 28.dp else 60.dp, 0, 0)
+
     private fun titleText() = when {
         cwd == "" -> "Browse"
         selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"
@@ -529,7 +526,7 @@ class MainActivity : AppCompatActivity() {
         val home = cwd == ""
         val title = titleText()
         motion.swapText(titleTv, title, navDir); inlineTitle.text = title
-        applyLayout()
+        applyLayout(); headerPad()
         sub.text = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
         sub.visibility = if (sub.text.isEmpty()) View.GONE else View.VISIBLE
         fade(backBtn, !home); fade(selectWrap, !home)
@@ -651,16 +648,17 @@ class MainActivity : AppCompatActivity() {
                 name.text = e.name
                 if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
                 val date = DateFormat.getDateInstance(if (cols) DateFormat.SHORT else DateFormat.MEDIUM).format(Date(e.mtime))
+                meta.visibility = View.VISIBLE
                 meta.text = (if (e.dir || cols) "" else size(e.size) + "  ·  ") + date + (if (virtual) "  ·  ${File(e.path).parentFile?.name.orEmpty()}" else "") + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
                 value.visibility = if (cols && !e.dir) View.VISIBLE else View.GONE; value.text = if (cols && !e.dir) size(e.size) else ""
                 chev.visibility = View.GONE
                 setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
                 setOnLongClickListener { if (selectMode) toggle(e) else entryMenu(e); true }
             } else {
-                name.text = r.text; meta.text = r.sub
-                if (r.tile.isEmpty()) icon.folder(r.color, r.glyph) else icon.tile(r.color, r.tile)
+                name.text = r.text; meta.text = r.sub; meta.visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE
+                if (r.icon != 0) icon.tile(r.color, "", r.icon) else if (r.tile.isEmpty()) icon.folder(r.color, r.glyph) else icon.tile(r.color, r.tile)
                 value.visibility = if (r.value != null) View.VISIBLE else View.GONE; value.text = r.value.orEmpty()
-                chev.visibility = if (r.value == null) View.VISIBLE else View.GONE
+                chev.visibility = if (r.value == null || r.icon != 0) View.VISIBLE else View.GONE
                 setOnClickListener { r.act?.invoke() }
                 if (r.pin != null) setOnLongClickListener { togglePin(r.pin); true } else setOnLongClickListener(null)
             }
@@ -705,26 +703,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---- Browse page: storage card, category tiles, recents strip ----
+    // ---- Browse page: storage card ----
     private inner class StorageCard : LinearLayout(this@MainActivity) {
-        val ttl = TextView(context).apply { textSize = 14.5f; typeface = medium; setTextColor(onSurfaceVar) }
-        val big = TextView(context).apply { textSize = 30f; typeface = bold; setTextColor(onSurface) }
-        val note = TextView(context).apply { textSize = 13.5f; setTextColor(onSurfaceVar) }
-        val usage = UsageBar(context, primary, mc(MR.attr.colorTertiary, primary), (onSurface and 0x00FFFFFF) or (0x1F shl 24))
+        val ttl = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurface) }
+        val free = TextView(context).apply { textSize = 14f; setTextColor(onSurfaceVar) }
+        val note = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
+        val usage = UsageBar(context, primary, primary, hair)
         var key = ""
         init {
             orientation = VERTICAL
-            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 4.dp, 16.dp, 10.dp) }
-            setPadding(20.dp, 18.dp, 20.dp, 18.dp)
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(ColorUtils.blendARGB(surface, primary, if (night) .22f else .13f), surface)).apply { cornerRadius = 26.dp.toFloat() }
-            addView(ttl); addView(big, LayoutParams(-2, -2).apply { topMargin = 2.dp })
-            addView(usage, LayoutParams(-1, 10.dp).apply { topMargin = 12.dp })
-            addView(note, LayoutParams(-2, -2).apply { topMargin = 10.dp })
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 4.dp, 16.dp, 4.dp) }
+            setPadding(18.dp, 16.dp, 18.dp, 16.dp)
+            background = round(surface, 22)
+            val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; addView(ttl, LayoutParams(0, -2, 1f)); addView(free) }
+            addView(top, LayoutParams(-1, -2))
+            addView(usage, LayoutParams(-1, 6.dp).apply { topMargin = 12.dp })
+            addView(note, LayoutParams(-2, -2).apply { topMargin = 8.dp })
             Feel.press(this, 0.985f)
         }
         fun bind(s: StorageInfo) {
-            ttl.text = s.title; big.text = size(s.used)
-            note.text = "of ${size(s.total)}  ·  ${size(s.total - s.used)} free"
+            ttl.text = s.title; free.text = "${size(s.total - s.used)} free"
+            note.text = "${size(s.used)} used of ${size(s.total)}"
             val f = if (s.total > 0) s.used.toFloat() / s.total else 0f
             val k = "${s.path}:${s.used}"
             if (key != k) {
@@ -733,60 +732,6 @@ class MainActivity : AppCompatActivity() {
                 else usage.frac = f
             }
             setOnClickListener { load(s.path) }
-        }
-    }
-
-    private inner class CatGrid : LinearLayout(this@MainActivity) {
-        private val counts = ArrayList<TextView>()
-        init {
-            orientation = VERTICAL
-            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(12.dp, 0, 12.dp, 4.dp) }
-            Cat.defs.chunked(3).forEach { chunk ->
-                val row = LinearLayout(context)
-                chunk.forEach { d ->
-                    val tc = tone(d.color)
-                    val chip = FrameLayout(context).apply {
-                        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ColorUtils.setAlphaComponent(tc, if (night) 0x38 else 0x2A)) }
-                        addView(ImageView(context).apply { setImageResource(d.icon); setColorFilter(tc) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
-                    }
-                    val n = TextView(context).apply { text = d.label; textSize = 14.5f; typeface = medium; setTextColor(onSurface); maxLines = 1 }
-                    val c = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar); maxLines = 1 }
-                    counts += c
-                    val tile = LinearLayout(context).apply {
-                        orientation = VERTICAL; setPadding(14.dp, 14.dp, 14.dp, 12.dp); background = round(surface, 22)
-                        addView(chip, LayoutParams(40.dp, 40.dp)); addView(n, LayoutParams(-2, -2).apply { topMargin = 10.dp }); addView(c)
-                        setOnClickListener { load("@" + d.id) }; Feel.squish(this, 1.05f, 0.95f)
-                    }
-                    row.addView(tile, LayoutParams(0, -2, 1f).apply { setMargins(4.dp, 4.dp, 4.dp, 4.dp) })
-                }
-                addView(row, LayoutParams(-1, -2))
-            }
-        }
-        fun bind(ci: CatInfo) { Cat.defs.forEachIndexed { i, d -> counts[i].text = ci.counts[d.id]?.let { n -> "$n items" } ?: " " } }
-    }
-
-    private inner class RecentStrip : HorizontalScrollView(this@MainActivity) {
-        private val strip = LinearLayout(context)
-        init {
-            isHorizontalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER; clipToPadding = false
-            layoutParams = RecyclerView.LayoutParams(-1, -2); setPadding(12.dp, 0, 12.dp, 4.dp)
-            addView(strip)
-        }
-        fun bind(items: List<Entry>) {
-            strip.removeAllViews()
-            items.forEach { e ->
-                val cell = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(4.dp, 4.dp, 4.dp, 4.dp)
-                    val ic = FileIcon(context)
-                    ic.file(e, night)
-                    thumb(ic, e)
-                    addView(ic, LinearLayout.LayoutParams(64.dp, 64.dp))
-                    addView(TextView(context).apply { text = e.name; textSize = 11.5f; setTextColor(onSurface); maxLines = 2; gravity = Gravity.CENTER; ellipsize = TextUtils.TruncateAt.MIDDLE },
-                        LinearLayout.LayoutParams(76.dp, -2).apply { topMargin = 6.dp })
-                    setOnClickListener { open(e) }; setOnLongClickListener { entryMenu(e); true }; Feel.squish(this, 1.06f, 0.94f)
-                }
-                strip.addView(cell, LinearLayout.LayoutParams(86.dp, -2))
-            }
         }
     }
 
@@ -806,17 +751,12 @@ class MainActivity : AppCompatActivity() {
             3 -> headerBox.also { (it.parent as? ViewGroup)?.removeView(it) }
             4 -> CellView()
             5 -> StorageCard()
-            6 -> CatGrid()
-            7 -> RecentStrip()
             else -> RowView()
         })
-        @Suppress("UNCHECKED_CAST")
         override fun onBindViewHolder(h: VH, i: Int) {
             val r = rows[i]
             when {
                 r.kind == 5 -> (h.itemView as StorageCard).bind(r.data as StorageInfo)
-                r.kind == 6 -> (h.itemView as CatGrid).bind(r.data as CatInfo)
-                r.kind == 7 -> (h.itemView as RecentStrip).bind(r.data as List<Entry>)
                 gridOn && r.kind == 1 -> (h.itemView as CellView).bind(r)
                 r.kind == 1 -> (h.itemView as RowView).bind(i, r)
                 r.kind == 0 || r.kind == 2 -> (h.itemView as TextView).text = r.text

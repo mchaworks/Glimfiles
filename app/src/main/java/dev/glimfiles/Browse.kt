@@ -4,14 +4,12 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.provider.MediaStore
 import android.view.View
 import java.io.File
 
 data class StorageInfo(val title: String, val used: Long, val total: Long, val path: String)
-data class CatInfo(val counts: Map<String, Int>)
 
 /** Virtual folders ("@images", "@recent", …) backed by MediaStore, so categories open instantly. */
 object Cat {
@@ -63,26 +61,6 @@ object Cat {
             }
         }
         return out
-    }
-}
-
-/** Soft colour blobs behind the list. Liquid glass has nothing to refract on a flat page; this gives it something. */
-class Ambient(ctx: Context, private val a: Int, private val b: Int, private val c: Int, private val k: Float) : View(ctx) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var shaders: List<RadialGradient> = emptyList()
-
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        val cols = listOf(a, b, c)
-        // x, y (fractions of the view) and radius (fraction of the width)
-        val spec = listOf(floatArrayOf(.10f, .08f, .90f), floatArrayOf(1.0f, .40f, .95f), floatArrayOf(.05f, .86f, 1.0f))
-        shaders = spec.mapIndexed { i, s ->
-            val col = Color.argb((255 * k).toInt(), Color.red(cols[i]), Color.green(cols[i]), Color.blue(cols[i]))
-            RadialGradient(w * s[0], h * s[1], w * s[2], intArrayOf(col, col and 0x00FFFFFF), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
-        }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        for (s in shaders) { p.shader = s; canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p) }
     }
 }
 

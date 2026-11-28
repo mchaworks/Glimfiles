@@ -3,6 +3,7 @@ package dev.glimfiles
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.*
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
@@ -23,7 +24,7 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
         bevelWidth = 20.dp.toFloat()
         refractionHeight = 16.dp.toFloat()
         dispersionStrength = 0.08f
-        blurAmount = 0.12f
+        blurAmount = 0.3f
         glassTint = tint
         enablePressEffect = false
     }
@@ -154,7 +155,12 @@ class FileIcon(ctx: Context) : View(ctx) {
     private val r = RectF()
 
     fun folder(c: Int, g: String = "") { mode = Mode.FOLDER; color = c; glyph = g; key = ""; thumb = null; invalidate() }
-    fun tile(c: Int, l: String) { mode = Mode.TILE; color = c; label = l; glyph = ""; key = ""; thumb = null; invalidate() }
+    private var iconDr: Drawable? = null
+    fun tile(c: Int, l: String, icon: Int = 0) {
+        mode = Mode.TILE; color = c; label = l; glyph = ""; key = ""; thumb = null
+        iconDr = if (icon != 0) context.getDrawable(icon)?.mutate()?.also { it.setTint(Color.WHITE) } else null
+        invalidate()
+    }
     fun file(e: Entry, night: Boolean) {
         mode = Mode.FILE; this.night = night; glyph = ""; key = e.path; thumb = null
         val ext = e.name.substringAfterLast('.', "").lowercase()
@@ -187,7 +193,9 @@ class FileIcon(ctx: Context) : View(ctx) {
             }
             Mode.TILE -> {
                 fill.color = color; r.set(0f, 0f, w, h); c.drawRoundRect(r, 10.dp.toFloat(), 10.dp.toFloat(), fill)
-                txt.textSize = h * .38f; c.drawText(label, w / 2, h / 2 - (txt.ascent() + txt.descent()) / 2, txt)
+                val d = iconDr
+                if (d != null) { val z = (h * .56f).toInt(); val x = ((w - z) / 2).toInt(); val y = ((h - z) / 2).toInt(); d.setBounds(x, y, x + z, y + z); d.draw(c) }
+                else { txt.textSize = h * .38f; c.drawText(label, w / 2, h / 2 - (txt.ascent() + txt.descent()) / 2, txt) }
             }
             Mode.FILE -> {
                 val t = thumb
