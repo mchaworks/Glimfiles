@@ -180,7 +180,9 @@ class FileIcon(ctx: Context) : View(ctx) {
                 r.set(w * .04f, h * .14f, w * .46f, h * .40f); c.drawRoundRect(r, 5.dp.toFloat(), 5.dp.toFloat(), fill)
                 r.set(w * .04f, h * .22f, w * .96f, h * .84f); c.drawRoundRect(r, 7.dp.toFloat(), 7.dp.toFloat(), fill)
                 fill.color = color
-                r.set(w * .04f, h * .30f, w * .96f, h * .86f); c.drawRoundRect(r, 7.dp.toFloat(), 7.dp.toFloat(), fill)
+                fill.shader = LinearGradient(0f, h * .30f, 0f, h * .86f, lighten(color, .24f), color, Shader.TileMode.CLAMP)
+                r.set(w * .04f, h * .30f, w * .96f, h * .86f); c.drawRoundRect(r, 9.dp.toFloat(), 9.dp.toFloat(), fill)
+                fill.shader = null
                 if (glyph.isNotEmpty()) { txt.textSize = h * .36f; c.drawText(glyph, w / 2, h * .58f - (txt.ascent() + txt.descent()) / 2, txt) }
             }
             Mode.TILE -> {
@@ -209,5 +211,6 @@ class FileIcon(ctx: Context) : View(ctx) {
             }
         }
     }
+    private fun lighten(c: Int, f: Float): Int = Color.rgb((Color.red(c) + (255 - Color.red(c)) * f).toInt(), (Color.green(c) + (255 - Color.green(c)) * f).toInt(), (Color.blue(c) + (255 - Color.blue(c)) * f).toInt())
     private fun ColorUtilsDark(c: Int, f: Float): Int = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
 }

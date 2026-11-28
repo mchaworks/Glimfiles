@@ -1,5 +1,6 @@
 package dev.glimfiles
 
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -31,6 +32,9 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.DefaultItemAnimator
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -42,9 +46,10 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
 
-/** One line of the list: a section header (0), an item (1: file or place) or the empty note (2). */
+/** One line of the list: a section header (0), an item (1: file or place), the empty note (2), the title block (3), storage card (5), category tiles (6) or the recents strip (7). */
 private class Row(val kind: Int, val text: String = "", val sub: String = "", val e: Entry? = null, val color: Int = 0,
-                  val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null, val glyph: String = "", val pin: String? = null)
+                  val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null, val glyph: String = "", val pin: String? = null,
+                  val data: Any? = null)
 
 class MainActivity : AppCompatActivity() {
     private val ex = Executors.newSingleThreadExecutor()
@@ -66,7 +71,6 @@ class MainActivity : AppCompatActivity() {
     private var sort = "name"
     private val scrollAt = HashMap<String, Pair<Int, Int>>()
 
-    private lateinit var page: LinearLayout
     private lateinit var titleTv: TextView
     private lateinit var sub: TextView
     private lateinit var crumbs: LinearLayout
@@ -84,6 +88,15 @@ class MainActivity : AppCompatActivity() {
     private var cols = false
     private var plusOn = false
     private var scrollHidden = false
+    private var selP = 0f                      // 0..1: how far the Select-mode checkboxes have slid in
+    private var selShown = false
+    private var selAnim: ValueAnimator? = null
+    private var renderedCwd = "\u0000"
+    private var catCounts: Map<String, Int> = emptyMap()
+    private var recents = listOf<Entry>()
+    private var pillIdx = -1
+    private lateinit var pill: View
+    private lateinit var stage: FrameLayout
     private var lastX = 0f; private var lastY = 0f
     private lateinit var plus: GlassBar
     private lateinit var island: Island
@@ -103,8 +116,12 @@ class MainActivity : AppCompatActivity() {
     private val medium: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD
     private val bold: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD
     private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
-    private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0xB0 else 0xD8)
+    private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0x78 else 0x96)
     private val int get() = Environment.getExternalStorageDirectory().path
+    private val virtual get() = cwd.startsWith("@")
+    /** Same hue family as the wallpaper-driven accent, so fixed colours stop fighting Material You. */
+    private fun tone(c: Int) = MaterialColors.harmonize(c, primary)
+    private fun hereDir(p: String) = if (virtual) (File(p).parent ?: int) else cwd
     private fun sdRoots() = getExternalFilesDirs(null).drop(1).filterNotNull().map { it.path.substringBefore("/Android") }
 
     override fun onCreate(b: Bundle?) {
@@ -114,6 +131,7 @@ class MainActivity : AppCompatActivity() {
         Fs.root = prefs.getBoolean("root", false)
         hidden = prefs.getBoolean("hidden", false)
         cols = prefs.getBoolean("cols", false)
+        grid = prefs.getBoolean("grid", false)
         sort = prefs.getString("sort", "name") ?: "name"
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
@@ -135,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onResume() { super.onResume(); if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) }
+    override fun onResume() { super.onResume(); if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) else loadHome() }
 
     // ---- permission ----
     private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -153,30 +171,38 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) { super.onRequestPermissionsResult(r, p, g); if (cwd != "") load(cwd) }
 
     // ---- layout ----
-    private fun circle(icon: Int, act: () -> Unit) = FrameLayout(this).apply {
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(glassFill()); setStroke(1.dp, hair) }
-        addView(ImageView(context).apply { setImageResource(icon); setColorFilter(onSurface) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
-        setOnClickListener { act() }
-        Feel.squish(this, 1.08f, 0.9f)
+    private val glass = mutableListOf<GlassBar>()
+    private var topInset = 0
+    private lateinit var topRow: LinearLayout
+    private lateinit var headerBox: LinearLayout
+    private lateinit var inlineTitle: TextView
+    private lateinit var selectWrap: GlassBar
+    private var grid = false
+    private var lmGrid = false
+    private val gridOn get() = grid && cwd != ""
+
+    private fun glassPill(inner: View, lp: FrameLayout.LayoutParams, act: () -> Unit) = GlassBar(this, { stage }, glassFill()).apply {
+        addView(inner, lp); addView(GlowRing(context), FrameLayout.LayoutParams(-1, -1))
+        setOnClickListener { act() }; Feel.squish(this, 1.07f, 0.91f); glass += this
     }
+    private fun circle(icon: Int, act: () -> Unit) =
+        glassPill(ImageView(this).apply { setImageResource(icon); setColorFilter(onSurface) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER), act)
 
     private fun build() {
         val root = FrameLayout(this).apply { setBackgroundColor(pageBg) }
-        page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
+        // floating glass controls: they stay put while the large title scrolls away (iOS 26/27, ColorOS 17)
         backBtn = circle(R.drawable.ic_back) { up() }
-        selectBtn = TextView(this).apply {
-            text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0)
-            background = GradientDrawable().apply { cornerRadius = 22.dp.toFloat(); setColor(glassFill()); setStroke(1.dp, hair) }
-            setOnClickListener { if (selectMode) endSelect() else { selectMode = true; refresh() } }
-            Feel.squish(this, 1.06f, 0.92f)
-        }
-        top.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
-        top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        top.addView(selectBtn, LinearLayout.LayoutParams(-2, 44.dp).apply { marginEnd = 10.dp })
-        top.addView(circle(R.drawable.ic_more) { mainMenu() }, LinearLayout.LayoutParams(44.dp, 44.dp))
+        selectBtn = TextView(this).apply { text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0) }
+        selectWrap = glassPill(selectBtn, FrameLayout.LayoutParams(-2, -1, Gravity.CENTER)) { if (selectMode) endSelect() else { selectMode = true; refresh() } }
+        inlineTitle = TextView(this).apply { textSize = 17f; typeface = bold; setTextColor(onSurface); gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; alpha = 0f }
+        topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
+        topRow.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
+        topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
+        topRow.addView(selectWrap, LinearLayout.LayoutParams(-2, 44.dp).apply { marginEnd = 10.dp })
+        topRow.addView(circle(R.drawable.ic_more) { mainMenu() }, LinearLayout.LayoutParams(44.dp, 44.dp))
 
+        // large title block: first item of the list, so it scrolls with the content
         titleTv = TextView(this).apply { textSize = 34f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
         sub = TextView(this).apply { textSize = 13.5f; setTextColor(onSurfaceVar); setPadding(21.dp, 0, 20.dp, 4.dp) }
         crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(10.dp, 0, 14.dp, 4.dp) }
@@ -190,9 +216,14 @@ class MainActivity : AppCompatActivity() {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
         }
+        headerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = RecyclerView.LayoutParams(-1, -2); setPadding(0, 60.dp, 0, 0) }
+        headerBox.addView(titleTv); headerBox.addView(sub); headerBox.addView(crumbScroll)
+        headerBox.addView(search, LinearLayout.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 4.dp, 16.dp, 6.dp) })
+
         list = RecyclerView(this).apply {
-            layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter; itemAnimator = null
-            clipToPadding = false; setPadding(0, 230.dp, 0, 150.dp); setBackgroundColor(pageBg)
+            layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter
+            itemAnimator = DefaultItemAnimator().apply { supportsChangeAnimations = false; addDuration = 260; removeDuration = 170; moveDuration = 260 }
+            clipToPadding = false; setPadding(0, 0, 0, 150.dp)
         }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
@@ -200,44 +231,51 @@ class MainActivity : AppCompatActivity() {
                 updateScrim()
             }
         })
-        page.setBackgroundColor(pageBg)
-        page.addView(top); page.addView(titleTv); page.addView(sub); page.addView(crumbScroll)
-        page.addView(search, LinearLayout.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 4.dp, 16.dp, 6.dp) })
-        root.addView(list, FrameLayout.LayoutParams(-1, -1))
-        // soft fade under the header and above the floating bar (stands in for ColorOS 17's progressive blur)
-        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg, pageBg and 0x00FFFFFF)); alpha = 0f }
-        root.addView(topScrim, FrameLayout.LayoutParams(-1, 30.dp, Gravity.TOP))
-        root.addView(page, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, pageBg)) }
-        root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
-        page.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ ->
-            val h = b - t + 6.dp; if (list.paddingTop != h) list.setPadding(0, h, 0, list.paddingBottom)
-            (topScrim.layoutParams as FrameLayout.LayoutParams).topMargin = b; topScrim.requestLayout()
+        // page colour + soft colour blobs + list: this whole stage is what the glass refracts
+        stage = FrameLayout(this).apply {
+            setBackgroundColor(pageBg)
+            addView(Ambient(context, primary, mc(MR.attr.colorTertiary, 0xFFFF8A65.toInt()), mc(MR.attr.colorSecondary, 0xFF9C7BFF.toInt()), if (night) .34f else .27f), FrameLayout.LayoutParams(-1, -1))
+            addView(list, FrameLayout.LayoutParams(-1, -1))
         }
+        root.addView(stage, FrameLayout.LayoutParams(-1, -1))
+        // soft fades under the controls and above the floating bar (stands in for the progressive blur)
+        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB0 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
+        root.addView(topScrim, FrameLayout.LayoutParams(-1, 100.dp, Gravity.TOP))
+        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0x99 shl 24))) }
+        root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
+        root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        bar = GlassBar(this, { list }, glassFill())
+        bar = GlassBar(this, { stage }, glassFill())
         barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 0, 8.dp, 0) }
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
         bar.enableSlide(barRow, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
+        pill = View(this).apply {
+            background = GradientDrawable().apply { setColor(ColorUtils.setAlphaComponent(primary, 0x2A)); cornerRadius = 999f; setStroke(1.dp, ColorUtils.setAlphaComponent(primary, 0x44)) }
+            alpha = 0f
+        }
+        bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
         bar.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
         bar.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
 
-        // the New button floats apart from the bar (ColorOS 17 Documents, iOS 26)
-        plus = GlassBar(this, { list }, glassFill())
+        plus = GlassBar(this, { stage }, glassFill())
         plus.addView(ImageView(this).apply { setImageResource(R.drawable.ic_add); setColorFilter(onSurface) }, FrameLayout.LayoutParams(26.dp, 26.dp, Gravity.CENTER))
         plus.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
         plus.setOnClickListener { newMenu() }
         Feel.squish(plus, 1.1f, 0.9f)
         plus.visibility = View.GONE
         root.addView(plus, FrameLayout.LayoutParams(64.dp, 64.dp, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24.dp, 14.dp) })
+        glass += bar; glass += plus
 
         island = Island(this, ColorUtils.setAlphaComponent(surface, 0xF0), hair, onSurface, medium)
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 40.dp })
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
             val s = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            page.setPadding(0, s.top, 0, 0)
+            topInset = s.top
+            topRow.setPadding(16.dp, s.top + 8.dp, 16.dp, 0)
+            headerBox.setPadding(0, s.top + 60.dp, 0, 0)
+            (topScrim.layoutParams as FrameLayout.LayoutParams).height = s.top + 92.dp; topScrim.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
             (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp; island.requestLayout()
@@ -245,12 +283,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun item(icon: Int, label: String, danger: Boolean = false, act: () -> Unit) = LinearLayout(this).apply {
+    private fun item(icon: Int, label: String, danger: Boolean = false, active: Boolean = false, act: () -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
         layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
-        val c = if (danger) errorC else onSurface
+        val c = if (danger) errorC else if (active) primary else onSurface
         addView(ImageView(context).apply { setImageResource(icon); setColorFilter(c) }, LinearLayout.LayoutParams(24.dp, 24.dp))
-        addView(TextView(context).apply { text = label; textSize = 11f; typeface = medium; setTextColor(c); gravity = Gravity.CENTER; maxLines = 1 })
+        addView(TextView(context).apply { text = label; textSize = 12f; typeface = if (active) bold else medium; setTextColor(c); gravity = Gravity.CENTER; maxLines = 1 })
         setOnClickListener { act() }
         Feel.squish(this, 1.1f, 0.88f)
     }
@@ -258,10 +296,17 @@ class MainActivity : AppCompatActivity() {
     private fun needSel(): Boolean { if (sel.isEmpty()) toast("Select items first"); return sel.isNotEmpty() }
     private fun endSelect() { selectMode = false; sel.clear(); refresh() }
 
+    private fun searchTap() {
+        if (cwd == "" || cwd == "@recent") load("@all") else showSearch()
+    }
+
     private fun refreshBar() {
-        val mode = when { cwd == "" -> "home"; selectMode -> "select"; clip.isNotEmpty() -> "paste"; else -> "nav" }
-        setPlus(mode == "nav")
-        (bar.layoutParams as FrameLayout.LayoutParams).marginEnd = if (mode == "nav") 98.dp else 24.dp; bar.requestLayout()
+        val real = cwd != "" && !virtual
+        val mode = when { selectMode -> "select"; clip.isNotEmpty() && real -> "paste"; else -> "nav" }
+        val plusOn = mode == "nav" && real
+        setPlus(plusOn)
+        (bar.layoutParams as FrameLayout.LayoutParams).marginEnd = if (plusOn) 98.dp else 24.dp; bar.requestLayout()
+        val tab = when { search.visibility == View.VISIBLE || cwd == "@all" -> 2; cwd == "@recent" -> 1; else -> 0 }
         val items = when (mode) {
             "select" -> listOf(
                 item(R.drawable.ic_copy, "Copy") { if (needSel()) { clip = sel.toList(); cut = false; endSelect() } },
@@ -274,20 +319,16 @@ class MainActivity : AppCompatActivity() {
                 item(R.drawable.ic_close, "Cancel") { clip = emptyList(); refresh() },
             )
             else -> listOf(
-                item(R.drawable.ic_home, "Browse") { load("") },
-                item(R.drawable.ic_search, "Search") { showSearch() },
-                item(R.drawable.ic_more, "More") { mainMenu() },
+                item(R.drawable.ic_home, "Browse", active = tab == 0) { if (search.visibility == View.VISIBLE) hideSearch(); load("") },
+                item(R.drawable.ic_clock, "Recents", active = tab == 1) { if (search.visibility == View.VISIBLE) hideSearch(); load("@recent") },
+                item(R.drawable.ic_search, "Search", active = tab == 2) { searchTap() },
+                if (cwd == "") item(R.drawable.ic_sort, "Sort") { sortMenu() }
+                else item(if (grid) R.drawable.ic_list else R.drawable.ic_grid, "View") { toggleGrid() },
             )
         }
         val fill = { barRow.removeAllViews(); items.forEach { barRow.addView(it) } }
-        if (mode == "home") {
-            if (bar.visibility == View.VISIBLE && barMode != "home") {
-                bar.animate().cancel()
-                bar.animate().translationY(110.dp.toFloat()).alpha(0f).setDuration(200).setInterpolator(Feel.outEase).withEndAction { if (cwd == "") bar.visibility = View.GONE }.start()
-            }
-            barMode = mode; return
-        }
-        val barHidden = bar.visibility != View.VISIBLE || bar.alpha < 1f || barMode == "home"
+        if (mode != barMode) scrollBar(false)
+        val barHidden = bar.visibility != View.VISIBLE || bar.alpha < 1f
         if (barHidden) {
             bar.animate().cancel(); fill(); scrollHidden = false
             bar.visibility = View.VISIBLE; bar.translationY = 110.dp.toFloat(); bar.alpha = 0f
@@ -295,7 +336,32 @@ class MainActivity : AppCompatActivity() {
         } else if (mode != barMode) motion.swap(barRow, BlurDir.UP, { (0 until barRow.childCount).map { barRow.getChildAt(it) } }) { fill() }
         else fill()
         barMode = mode
+        placePill(if (mode == "nav") tab else -1)
         bar.pulse(700)
+    }
+
+    /** The active-tab capsule: slides (and stretches a little) to the selected button. */
+    private fun placePill(idx: Int) {
+        if (idx < 0) { if (pillIdx >= 0) { pillIdx = -1; pill.animate().cancel(); pill.animate().alpha(0f).setDuration(140).start() }; return }
+        val first = pillIdx < 0; val same = pillIdx == idx
+        pillIdx = idx
+        barRow.post {
+            val c = barRow.getChildAt(idx) ?: return@post
+            if (c.width == 0 || pillIdx != idx) return@post
+            val lp = pill.layoutParams as FrameLayout.LayoutParams
+            val w = c.width - 4.dp; val h = bar.height - 12.dp
+            if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; pill.layoutParams = lp }
+            val tx = (barRow.left + c.left + 2.dp).toFloat()
+            pill.animate().cancel()
+            if (first || !Feel.animationsOn(this)) {
+                pill.translationX = tx; pill.scaleX = .8f; pill.scaleY = .8f
+                pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+            } else if (same) { pill.translationX = tx; pill.alpha = 1f; pill.scaleX = 1f; pill.scaleY = 1f
+            } else {
+                pill.scaleX = 1.16f
+                pill.animate().translationX(tx).scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
+            }
+        }
     }
 
     private fun setPlus(show: Boolean) {
@@ -309,7 +375,7 @@ class MainActivity : AppCompatActivity() {
 
     /** The floating bar slips away while you scroll down and comes back when you scroll up. */
     private fun scrollBar(hide: Boolean) {
-        if (hide == scrollHidden || barMode == "home" || barMode == "select" || bar.visibility != View.VISIBLE) return
+        if (hide == scrollHidden || barMode == "select" || barMode == "paste" || bar.visibility != View.VISIBLE) return
         scrollHidden = hide
         val y = if (hide) 120.dp.toFloat() else 0f
         listOf<View>(bar, plus).forEach { v ->
@@ -318,8 +384,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateScrim() {
-        val on = cwd != "" && list.canScrollVertically(-1)
+        val on = list.canScrollVertically(-1)
         if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
+        val lm = list.layoutManager as LinearLayoutManager
+        val collapsed = lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
+        if (inlineTitle.tag != collapsed) {
+            inlineTitle.tag = collapsed
+            inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
+        }
+        glass.forEach { it.pulse(500) }
     }
 
     private fun fade(v: View, show: Boolean) {
@@ -331,14 +404,16 @@ class MainActivity : AppCompatActivity() {
         } else v.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(150).withEndAction { if (v.tag == false) v.visibility = View.INVISIBLE }.start()
     }
 
-    private fun showSearch() { search.visibility = View.VISIBLE; search.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search, 0) }
+    private fun showSearch() { list.scrollToPosition(0); search.visibility = View.VISIBLE; search.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search, 0); refreshBar() }
     private fun hideSearch() {
         search.setText(""); search.visibility = View.GONE
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken, 0)
+        refreshBar()
     }
 
     // ---- navigation ----
     private fun up() {
+        if (virtual) { load(""); return }
         val roots = setOf(int, "/") + sdRoots()
         if (cwd in roots || File(cwd).parent == null) load("") else load(File(cwd).parent!!)
     }
@@ -348,19 +423,21 @@ class MainActivity : AppCompatActivity() {
         val my = ++gen
         navDir = if (path == "") BlurDir.RIGHT else if (cwd == "" || path.startsWith(cwd.trimEnd('/') + "/")) BlurDir.LEFT else BlurDir.RIGHT
         if (path == "") {
+            loadHome()
             if (cwd == "") { buildRows(); return }
             motion.swap(list, navDir, { listOf(list) }) { cwd = ""; all = emptyList(); sel.clear(); selectMode = false; hideSearch(); buildRows() }
             return
         }
         ex.execute {
             try {
-                val l = Fs.list(path)
+                val l = if (path.startsWith("@")) Cat.list(this, path.drop(1)) else Fs.list(path)
                 ui.post {
                     if (my != gen) return@post
                     val navigating = path != cwd
                     val change = {
                         if (navigating) { hideSearch(); selectMode = false }
                         scrollBar(false); cwd = path; all = l; sel.removeAll { p -> l.none { it.path == p } }; buildRows(true)
+                        if (path == "@all" && navigating) showSearch()
                     }
                     if (navigating) motion.swap(list, navDir, { listOf(list) }) { change() } else change()
                 }
@@ -368,16 +445,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Category counts and the Recents strip come from MediaStore off the main thread; the home page fills in when they land. */
+    private fun loadHome() {
+        ex.execute {
+            val c = try { Cat.defs.associate { it.id to Cat.count(this, it.id) } } catch (_: Throwable) { emptyMap() }
+            val r = try { Cat.list(this, "recent", 14) } catch (_: Throwable) { emptyList() }
+            ui.post { if (cwd == "" && (c != catCounts || r != recents)) { catCounts = c; recents = r; buildRows() } }
+        }
+    }
+
     private fun free(p: String) = try { val s = StatFs(p); "${size(s.availableBytes)} free of ${size(s.totalBytes)}" } catch (_: Exception) { "" }
 
     private fun buildRows(restore: Boolean = false) {
         val r = mutableListOf<Row>()
+        r += Row(3)
         if (cwd == "") {
+            val st = try { StatFs(int).let { StorageInfo("Internal storage", it.totalBytes - it.availableBytes, it.totalBytes, int) } } catch (_: Exception) { null }
+            if (st != null) r += Row(5, data = st)
+            r += Row(6, data = CatInfo(catCounts))
+            if (recents.isNotEmpty()) { r += Row(0, "Recents"); r += Row(7, data = recents) }
             r += Row(0, "Locations")
-            r += Row(1, "Internal storage", free(int), color = 0xFF3B82F6.toInt(), act = { load(int) })
-            sdRoots().forEach { s -> r += Row(1, "SD card", free(s), color = 0xFFF59E0B.toInt(), act = { load(s) }) }
-            r += Row(1, "Device root", "/", color = 0xFF8E8E93.toInt(), act = { load("/") })
-            if (Fs.root) { r += Row(1, "Data", "/data", color = 0xFFEF4444.toInt(), act = { load("/data") }); r += Row(1, "System", "/system", color = 0xFFEF4444.toInt(), act = { load("/system") }) }
+            sdRoots().forEach { s -> r += Row(1, "SD card", free(s), color = tone(0xFFF59E0B.toInt()), act = { load(s) }) }
+            r += Row(1, "Device root", "/", color = tone(0xFF8E8E93.toInt()), act = { load("/") })
+            if (Fs.root) { r += Row(1, "Data", "/data", color = tone(0xFFEF4444.toInt()), act = { load("/data") }); r += Row(1, "System", "/system", color = tone(0xFFEF4444.toInt()), act = { load("/system") }) }
             val fav = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies").map { File(int, it).path }.filter { File(it).isDirectory }
             val pinned = pins().filter { File(it).isDirectory && it !in fav }
             if (fav.isNotEmpty() || pinned.isNotEmpty()) {
@@ -386,38 +476,83 @@ class MainActivity : AppCompatActivity() {
                 pinned.forEach { p -> r += Row(1, File(p).name, p.removePrefix(int), color = folderColor(p), glyph = folderGlyph(p), act = { load(p) }, pin = p) }
             }
             r += Row(0, "Settings")
-            r += Row(1, "Root access", if (Fs.root) "Folders open through su" else "Allows /data, /system and protected folders", color = 0xFF34C759.toInt(), tile = "su", value = if (Fs.root) "On" else "Off", act = { toggleRoot() })
-            r += Row(1, "Hidden files", "Show files starting with a dot", color = 0xFF8E8E93.toInt(), tile = ".", value = if (hidden) "On" else "Off", act = { toggleHidden() })
-            r += Row(1, "Size column", "Show file sizes on the right", color = 0xFFFF9500.toInt(), tile = "kB", value = if (cols) "On" else "Off", act = { toggleCols() })
-            r += Row(1, "Sort by", "Folders always first", color = 0xFF5856D6.toInt(), tile = "A", value = sort.replaceFirstChar { it.uppercase() }, act = { sortMenu() })
+            r += Row(1, "Root access", if (Fs.root) "Folders open through su" else "Allows /data, /system and protected folders", color = tone(0xFF34C759.toInt()), tile = "su", value = if (Fs.root) "On" else "Off", act = { toggleRoot() })
+            r += Row(1, "Hidden files", "Show files starting with a dot", color = tone(0xFF8E8E93.toInt()), tile = ".", value = if (hidden) "On" else "Off", act = { toggleHidden() })
+            r += Row(1, "Size column", "Show file sizes on the right", color = tone(0xFFFF9500.toInt()), tile = "kB", value = if (cols) "On" else "Off", act = { toggleCols() })
+            r += Row(1, "Sort by", "Folders always first", color = tone(0xFF5856D6.toInt()), tile = "A", value = sort.replaceFirstChar { it.uppercase() }, act = { sortMenu() })
         } else {
-            val l = all.filter { (hidden || !it.name.startsWith(".")) && (query.isEmpty() || it.name.contains(query, true)) }
+            val by = if (virtual && sort == "name") "date" else sort      // categories read best newest-first
+            val blank = cwd == "@all" && query.isEmpty()
+            val l = if (blank) emptyList() else all.filter { (hidden || !it.name.startsWith(".")) && (query.isEmpty() || it.name.contains(query, true)) }
                 .sortedWith(Comparator { a, b ->
-                    if (a.dir != b.dir) (if (a.dir) -1 else 1) else when (sort) {
+                    if (a.dir != b.dir) (if (a.dir) -1 else 1) else when (by) {
                         "size" -> b.size.compareTo(a.size); "date" -> b.mtime.compareTo(a.mtime); else -> a.name.compareTo(b.name, true)
                     }
                 })
             l.forEach { r += Row(1, e = it) }
-            if (l.isEmpty()) r += Row(2, if (query.isEmpty()) "Empty folder" else "No results")
+            if (l.isEmpty()) r += Row(2, if (blank) "Type to search all files" else if (query.isEmpty()) "Empty folder" else "No results")
         }
+        val old = rows
+        val animate = renderedCwd == cwd && old.isNotEmpty() && gridOn == lmGrid
+        renderedCwd = cwd
         rows = r
-        refresh()
-        if (restore) scrollAt[cwd]?.let { (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(it.first, it.second) }
+        if (animate) { diff(old, r).dispatchUpdatesTo(adapter); refresh(false) } else refresh()
+        if (restore && !animate) scrollAt[cwd]?.let { (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(it.first, it.second) }
     }
 
-    private fun refresh() {
+    // ---- animated list updates: rows that appear, leave or move get the item animator instead of a hard reload ----
+    private fun edges(l: List<Row>, i: Int) = (i == 0 || l[i - 1].kind != 1) to (i == l.lastIndex || l[i + 1].kind != 1)
+
+    private fun diff(old: List<Row>, new: List<Row>) = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+        override fun getOldListSize() = old.size
+        override fun getNewListSize() = new.size
+        override fun areItemsTheSame(o: Int, n: Int): Boolean {
+            val a = old[o]; val b = new[n]
+            if (a.kind != b.kind) return false
+            return if (a.e != null || b.e != null) a.e?.path == b.e?.path else if (a.kind == 0 || a.kind == 1) a.text == b.text else true
+        }
+        override fun areContentsTheSame(o: Int, n: Int): Boolean {
+            val a = old[o]; val b = new[n]
+            return a.e == b.e && a.text == b.text && a.sub == b.sub && a.value == b.value && a.color == b.color && a.tile == b.tile &&
+                a.glyph == b.glyph && a.pin == b.pin && a.data == b.data && edges(old, o) == edges(new, n)
+        }
+    }, false)
+
+    private fun titleText() = when {
+        cwd == "" -> "Browse"
+        selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"
+        virtual -> Cat.title(cwd.drop(1))
+        else -> File(cwd).name.ifEmpty { "/" }
+    }
+
+    private fun refresh(notify: Boolean = true) {
         val home = cwd == ""
-        motion.swapText(titleTv, when { home -> "Browse"; selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"; else -> File(cwd).name.ifEmpty { "/" } }, navDir)
+        val title = titleText()
+        motion.swapText(titleTv, title, navDir); inlineTitle.text = title
+        applyLayout()
         sub.text = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
         sub.visibility = if (sub.text.isEmpty()) View.GONE else View.VISIBLE
-        fade(backBtn, !home); fade(selectBtn, !home)
+        fade(backBtn, !home); fade(selectWrap, !home)
         selectBtn.text = if (selectMode) "Done" else "Select"
-        crumbScroll.visibility = if (home) View.GONE else View.VISIBLE
-        if (!home) crumbsFor(cwd)
-        adapter.notifyDataSetChanged()
+        crumbScroll.visibility = if (home || virtual) View.GONE else View.VISIBLE
+        if (!home && !virtual) crumbsFor(cwd)
+        if (selectMode != selShown) { selShown = selectMode; animSel(if (selectMode) 1f else 0f) }
+        if (notify) adapter.notifyDataSetChanged()
         refreshBar()
         list.post { updateScrim() }
     }
+
+    /** Checkboxes slide in/out of every visible row instead of popping in and shoving the content sideways. */
+    private fun animSel(to: Float) {
+        selAnim?.cancel()
+        if (!Feel.animationsOn(this)) { selP = to; applySelAll(); return }
+        selAnim = ValueAnimator.ofFloat(selP, to).apply {
+            duration = 280; interpolator = Feel.outEase
+            addUpdateListener { selP = it.animatedValue as Float; applySelAll() }
+            start()
+        }
+    }
+    private fun applySelAll() { for (i in 0 until list.childCount) (list.getChildAt(i) as? RowView)?.applySel(selP) }
 
     private fun crumbsFor(path: String) {
         crumbs.removeAllViews()
@@ -438,7 +573,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- list ----
-    private fun toggle(e: Entry) { if (!sel.remove(e.path)) sel.add(e.path); refresh() }
+    private fun toggle(e: Entry) {
+        if (!sel.remove(e.path)) sel.add(e.path)
+        val i = rows.indexOfFirst { it.e?.path == e.path }
+        if (i >= 0) adapter.notifyItemChanged(i, 1)
+        val t = titleText(); motion.swapText(titleTv, t, navDir); inlineTitle.text = t
+    }
     private fun size(b: Long): String {
         if (b < 1024) return "$b B"
         val u = arrayOf("KB", "MB", "GB", "TB"); var v = b / 1024.0; var i = 0
@@ -485,23 +625,33 @@ class MainActivity : AppCompatActivity() {
             addView(div, LayoutParams(-1, 1))
             Feel.press(this, 0.985f)
         }
+        var isEntry = false
+        fun applySel(p0: Float) {
+            val p = if (isEntry) p0.coerceIn(0f, 1f) else 0f
+            val lp = dot.layoutParams as LayoutParams
+            val w = (24.dp * p).toInt(); val m = (12.dp * p).toInt()
+            if (lp.width != w || lp.marginEnd != m) { lp.width = w; lp.marginEnd = m; dot.layoutParams = lp }
+            dot.alpha = p; dot.visibility = if (p > 0.01f) View.VISIBLE else View.GONE
+            val dl = div.layoutParams as LayoutParams; val ms = 72.dp + (36.dp * p).toInt()
+            if (dl.marginStart != ms) { dl.marginStart = ms; div.layoutParams = dl }
+        }
         fun bind(pos: Int, r: Row) {
-            val first = pos == 0 || rows[pos - 1].kind == 0
+            val first = pos == 0 || rows[pos - 1].kind != 1
             val last = pos == rows.lastIndex || rows[pos + 1].kind != 1
             val t = if (first) 22.dp.toFloat() else 0f; val b = if (last) 22.dp.toFloat() else 0f
             val e = r.e
             val checked = e != null && e.path in sel
             background = GradientDrawable().apply { setColor(if (checked) selectedBg else surface); cornerRadii = floatArrayOf(t, t, t, t, b, b, b, b) }
-            val dotOn = selectMode && e != null
             val same = dot.tag == e?.path; dot.tag = e?.path
-            dot.visibility = if (dotOn) View.VISIBLE else View.GONE; dot.set(checked, same)
-            (div.layoutParams as LayoutParams).apply { marginStart = 72.dp + if (dotOn) 36.dp else 0; height = 1 }
+            dot.set(checked, same)
+            isEntry = e != null
+            applySel(selP)
             div.visibility = if (last) View.GONE else View.VISIBLE
             if (e != null) {
                 name.text = e.name
                 if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
                 val date = DateFormat.getDateInstance(if (cols) DateFormat.SHORT else DateFormat.MEDIUM).format(Date(e.mtime))
-                meta.text = (if (e.dir || cols) "" else size(e.size) + "  ·  ") + date + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
+                meta.text = (if (e.dir || cols) "" else size(e.size) + "  ·  ") + date + (if (virtual) "  ·  ${File(e.path).parentFile?.name.orEmpty()}" else "") + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
                 value.visibility = if (cols && !e.dir) View.VISIBLE else View.GONE; value.text = if (cols && !e.dir) size(e.size) else ""
                 chev.visibility = View.GONE
                 setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
@@ -517,10 +667,133 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyLayout() {
+        if (gridOn == lmGrid) return
+        lmGrid = gridOn
+        list.layoutManager = if (gridOn) GridLayoutManager(this, 3).apply {
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() { override fun getSpanSize(p: Int) = if (rows.getOrNull(p)?.kind == 1) 1 else 3 }
+        } else LinearLayoutManager(this)
+    }
+
+    /** Icon view cell: big thumbnail, name under it (iOS Files grid). */
+    private inner class CellView : LinearLayout(this@MainActivity) {
+        val dot = CheckDot(context, primary)
+        val icon = FileIcon(context)
+        val name = TextView(context).apply { textSize = 12.5f; typeface = medium; setTextColor(onSurface); maxLines = 2; gravity = Gravity.CENTER; ellipsize = TextUtils.TruncateAt.MIDDLE }
+        val meta = TextView(context).apply { textSize = 11f; setTextColor(onSurfaceVar); maxLines = 1; gravity = Gravity.CENTER }
+        init {
+            orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2); setPadding(6.dp, 10.dp, 6.dp, 8.dp)
+            val box = FrameLayout(context)
+            box.addView(icon, FrameLayout.LayoutParams(78.dp, 78.dp, Gravity.CENTER))
+            box.addView(dot, FrameLayout.LayoutParams(24.dp, 24.dp, Gravity.TOP or Gravity.END).apply { setMargins(0, 0, 6.dp, 0) })
+            addView(box, LayoutParams(-1, 82.dp))
+            addView(name, LayoutParams(-1, -2).apply { topMargin = 6.dp }); addView(meta, LayoutParams(-1, -2))
+            Feel.squish(this, 1.04f, 0.96f)
+        }
+        fun bind(r: Row) {
+            val e = r.e ?: return
+            val checked = e.path in sel
+            background = GradientDrawable().apply { cornerRadius = 18.dp.toFloat(); setColor(if (checked) selectedBg else Color.TRANSPARENT) }
+            val same = dot.tag == e.path; dot.tag = e.path
+            dot.visibility = if (selectMode) View.VISIBLE else View.GONE; dot.set(checked, same)
+            name.text = e.name
+            if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
+            meta.text = if (e.dir) DateFormat.getDateInstance(DateFormat.SHORT).format(Date(e.mtime)) else size(e.size)
+            setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
+            setOnLongClickListener { if (selectMode) toggle(e) else entryMenu(e); true }
+        }
+    }
+
+    // ---- Browse page: storage card, category tiles, recents strip ----
+    private inner class StorageCard : LinearLayout(this@MainActivity) {
+        val ttl = TextView(context).apply { textSize = 14.5f; typeface = medium; setTextColor(onSurfaceVar) }
+        val big = TextView(context).apply { textSize = 30f; typeface = bold; setTextColor(onSurface) }
+        val note = TextView(context).apply { textSize = 13.5f; setTextColor(onSurfaceVar) }
+        val usage = UsageBar(context, primary, mc(MR.attr.colorTertiary, primary), (onSurface and 0x00FFFFFF) or (0x1F shl 24))
+        var key = ""
+        init {
+            orientation = VERTICAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 4.dp, 16.dp, 10.dp) }
+            setPadding(20.dp, 18.dp, 20.dp, 18.dp)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(ColorUtils.blendARGB(surface, primary, if (night) .22f else .13f), surface)).apply { cornerRadius = 26.dp.toFloat() }
+            addView(ttl); addView(big, LayoutParams(-2, -2).apply { topMargin = 2.dp })
+            addView(usage, LayoutParams(-1, 10.dp).apply { topMargin = 12.dp })
+            addView(note, LayoutParams(-2, -2).apply { topMargin = 10.dp })
+            Feel.press(this, 0.985f)
+        }
+        fun bind(s: StorageInfo) {
+            ttl.text = s.title; big.text = size(s.used)
+            note.text = "of ${size(s.total)}  ·  ${size(s.total - s.used)} free"
+            val f = if (s.total > 0) s.used.toFloat() / s.total else 0f
+            val k = "${s.path}:${s.used}"
+            if (key != k) {
+                val first = key.isEmpty(); key = k
+                if (first && Feel.animationsOn(context)) ValueAnimator.ofFloat(0f, f).apply { duration = 700; interpolator = Feel.outEase; addUpdateListener { usage.frac = it.animatedValue as Float }; start() }
+                else usage.frac = f
+            }
+            setOnClickListener { load(s.path) }
+        }
+    }
+
+    private inner class CatGrid : LinearLayout(this@MainActivity) {
+        private val counts = ArrayList<TextView>()
+        init {
+            orientation = VERTICAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(12.dp, 0, 12.dp, 4.dp) }
+            Cat.defs.chunked(3).forEach { chunk ->
+                val row = LinearLayout(context)
+                chunk.forEach { d ->
+                    val tc = tone(d.color)
+                    val chip = FrameLayout(context).apply {
+                        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ColorUtils.setAlphaComponent(tc, if (night) 0x38 else 0x2A)) }
+                        addView(ImageView(context).apply { setImageResource(d.icon); setColorFilter(tc) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
+                    }
+                    val n = TextView(context).apply { text = d.label; textSize = 14.5f; typeface = medium; setTextColor(onSurface); maxLines = 1 }
+                    val c = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar); maxLines = 1 }
+                    counts += c
+                    val tile = LinearLayout(context).apply {
+                        orientation = VERTICAL; setPadding(14.dp, 14.dp, 14.dp, 12.dp); background = round(surface, 22)
+                        addView(chip, LayoutParams(40.dp, 40.dp)); addView(n, LayoutParams(-2, -2).apply { topMargin = 10.dp }); addView(c)
+                        setOnClickListener { load("@" + d.id) }; Feel.squish(this, 1.05f, 0.95f)
+                    }
+                    row.addView(tile, LayoutParams(0, -2, 1f).apply { setMargins(4.dp, 4.dp, 4.dp, 4.dp) })
+                }
+                addView(row, LayoutParams(-1, -2))
+            }
+        }
+        fun bind(ci: CatInfo) { Cat.defs.forEachIndexed { i, d -> counts[i].text = ci.counts[d.id]?.let { n -> "$n items" } ?: " " } }
+    }
+
+    private inner class RecentStrip : HorizontalScrollView(this@MainActivity) {
+        private val strip = LinearLayout(context)
+        init {
+            isHorizontalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER; clipToPadding = false
+            layoutParams = RecyclerView.LayoutParams(-1, -2); setPadding(12.dp, 0, 12.dp, 4.dp)
+            addView(strip)
+        }
+        fun bind(items: List<Entry>) {
+            strip.removeAllViews()
+            items.forEach { e ->
+                val cell = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(4.dp, 4.dp, 4.dp, 4.dp)
+                    val ic = FileIcon(context)
+                    ic.file(e, night)
+                    thumb(ic, e)
+                    addView(ic, LinearLayout.LayoutParams(64.dp, 64.dp))
+                    addView(TextView(context).apply { text = e.name; textSize = 11.5f; setTextColor(onSurface); maxLines = 2; gravity = Gravity.CENTER; ellipsize = TextUtils.TruncateAt.MIDDLE },
+                        LinearLayout.LayoutParams(76.dp, -2).apply { topMargin = 6.dp })
+                    setOnClickListener { open(e) }; setOnLongClickListener { entryMenu(e); true }; Feel.squish(this, 1.06f, 0.94f)
+                }
+                strip.addView(cell, LinearLayout.LayoutParams(86.dp, -2))
+            }
+        }
+    }
+
     private inner class VH(v: View) : RecyclerView.ViewHolder(v)
     private inner class Adapter : RecyclerView.Adapter<VH>() {
         override fun getItemCount() = rows.size
-        override fun getItemViewType(i: Int) = rows[i].kind
+        override fun getItemViewType(i: Int) = if (gridOn && rows[i].kind == 1) 4 else rows[i].kind
         override fun onCreateViewHolder(p: ViewGroup, t: Int): VH = VH(when (t) {
             0 -> TextView(this@MainActivity).apply {
                 textSize = 13.5f; typeface = medium; setTextColor(onSurfaceVar); setPadding(36.dp, 22.dp, 20.dp, 8.dp)
@@ -530,19 +803,33 @@ class MainActivity : AppCompatActivity() {
                 textSize = 16f; setTextColor(onSurfaceVar); gravity = Gravity.CENTER; setPadding(24.dp, 80.dp, 24.dp, 24.dp)
                 layoutParams = RecyclerView.LayoutParams(-1, -2)
             }
+            3 -> headerBox.also { (it.parent as? ViewGroup)?.removeView(it) }
+            4 -> CellView()
+            5 -> StorageCard()
+            6 -> CatGrid()
+            7 -> RecentStrip()
             else -> RowView()
         })
+        @Suppress("UNCHECKED_CAST")
         override fun onBindViewHolder(h: VH, i: Int) {
             val r = rows[i]
-            if (r.kind == 1) (h.itemView as RowView).bind(i, r) else (h.itemView as TextView).text = r.text
+            when {
+                r.kind == 5 -> (h.itemView as StorageCard).bind(r.data as StorageInfo)
+                r.kind == 6 -> (h.itemView as CatGrid).bind(r.data as CatInfo)
+                r.kind == 7 -> (h.itemView as RecentStrip).bind(r.data as List<Entry>)
+                gridOn && r.kind == 1 -> (h.itemView as CellView).bind(r)
+                r.kind == 1 -> (h.itemView as RowView).bind(i, r)
+                r.kind == 0 || r.kind == 2 -> (h.itemView as TextView).text = r.text
+            }
         }
     }
 
     // ---- actions ----
     private fun open(e: Entry) {
         if (Archive.isArchive(e.name) && !e.name.endsWith(".apk")) {
-            choose(e.name, listOf("Extract here" to { extract(e, File(cwd)) },
-                "Extract to \"${File(e.name).nameWithoutExtension}\"" to { extract(e, File(cwd, File(e.name).nameWithoutExtension)) }, "Open with…" to { view(e) }))
+            val here = hereDir(e.path)
+            choose(e.name, listOf("Extract here" to { extract(e, File(here)) },
+                "Extract to \"${File(e.name).nameWithoutExtension}\"" to { extract(e, File(here, File(e.name).nameWithoutExtension)) }, "Open with…" to { view(e) }))
         } else view(e)
     }
 
@@ -572,7 +859,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun zipDialog() {
-        val items = sel.toList(); val dir = cwd; val base = File(items[0]).nameWithoutExtension
+        val items = sel.toList(); val dir = hereDir(items[0]); val base = File(items[0]).nameWithoutExtension
         choose("Compress", listOf(
             "Zip" to { ask("Archive name", base) { n -> endSelect(); busy("Compressing…") { Archive.zip(items, File(Fs.uniq(dir, "$n.zip"))) } } },
             "7z" to { ask("Archive name", base) { n -> endSelect(); busy("Compressing…") { Archive.sevenZ(items, File(Fs.uniq(dir, "$n.7z"))) } } }))
@@ -588,7 +875,7 @@ class MainActivity : AppCompatActivity() {
             m += "Properties" to { props(one) }
             if (!one.dir) m += "Share" to { share(one) }
             if (Fs.root) m += "Permissions (chmod)" to { ask("Octal mode, e.g. 644", "644") { n -> endSelect(); busy("Applying…") { Fs.chmod(one.path, n) } } }
-            if (!one.dir && Archive.isArchive(one.name)) m += "Extract here" to { extract(one, File(cwd)) }
+            if (!one.dir && Archive.isArchive(one.name)) m += "Extract here" to { extract(one, File(hereDir(one.path))) }
         }
         choose("Actions", m)
     }
@@ -608,7 +895,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun mainMenu() {
         val m = mutableListOf<Pair<String, () -> Unit>>()
-        if (cwd != "") { m += "New folder" to { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } }; m += "Refresh" to { load(cwd) } }
+        if (cwd != "" && !virtual) m += "New folder" to { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } }
+        if (cwd != "") m += "Refresh" to { load(cwd) }
+        if (cwd != "") m += (if (grid) "List view" else "Icon view") to { toggleGrid() }
         m += "Sort by…" to { sortMenu() }
         m += (if (hidden) "Hide hidden files" else "Show hidden files") to { toggleHidden() }
         m += (if (cols) "Hide size column" else "Show size column") to { toggleCols() }
@@ -618,6 +907,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun sortMenu() = choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") }))
     private fun setSort(s: String) { sort = s; prefs.edit().putString("sort", s).apply(); buildRows() }
+    private fun toggleGrid() { grid = !grid; prefs.edit().putBoolean("grid", grid).apply(); buildRows() }
     private fun toggleCols() { cols = !cols; prefs.edit().putBoolean("cols", cols).apply(); buildRows() }
     private fun toggleHidden() { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); buildRows() }
 
@@ -638,8 +928,7 @@ class MainActivity : AppCompatActivity() {
         val d = BottomSheetDialog(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(0, 14.dp, 0, 20.dp)
-            val r = 28.dp.toFloat()
-            background = GradientDrawable().apply { setColor(surface); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+            background = round(surface, 34)
         }
         box.addView(TextView(this).apply { text = t; textSize = 13.5f; typeface = medium; setTextColor(onSurfaceVar); setPadding(24.dp, 0, 24.dp, 8.dp); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
         items.forEach { (n, a) ->
@@ -648,7 +937,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(onSurface); setOnClickListener { d.dismiss(); a() }
             }, LinearLayout.LayoutParams(-1, 54.dp))
         }
-        d.setContentView(box); d.show()
+        d.setContentView(FrameLayout(this).apply { setPadding(12.dp, 0, 12.dp, 16.dp); addView(box) }); d.show()
         d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
     }
 

@@ -133,14 +133,17 @@ class Swapper(private val ctx: Context) {
 
     fun swap(host: ViewGroup, dir: BlurDir, kids: () -> List<View>, change: () -> Unit) {
         cleanup?.invoke(); cleanup = null
-        if (host.width <= 0 || host.height <= 0 || !Feel.animationsOn(ctx)) { change(); return }
+        val holder = host.parent as? ViewGroup
+        if (holder == null || host.width <= 0 || host.height <= 0 || !Feel.animationsOn(ctx)) { change(); return }
         val w = host.width; val h = host.height
-        val bmp = Bitmap.createBitmap((w * .5f).toInt().coerceAtLeast(1), (h * .5f).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        host.draw(Canvas(bmp).apply { scale(.5f, .5f) })
-        val ghost = ImageView(ctx).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_XY; layout(0, 0, w, h) }
+        // Full-resolution snapshot, parked on the PARENT so it animates on its own. (On the host it inherited the host's
+        // own fade and scale, so the old page was invisible at the start and the move looked blurry and cut.)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        host.draw(Canvas(bmp))
+        val ghost = ImageView(ctx).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_XY; layout(host.left, host.top, host.right, host.bottom) }
         change()
         val views = kids()
-        host.overlay.add(ghost)
+        holder.overlay.add(ghost)
         views.forEach { it.fx(1f, dir, 1) }
         val a = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = Feel.TOTAL_MS; interpolator = LinearInterpolator()
@@ -151,7 +154,7 @@ class Swapper(private val ctx: Context) {
                 views.forEach { v -> v.fx(1f - Feel.inEase.getInterpolation(x), dir, 1) }
             }
         }
-        val done = { host.overlay.remove(ghost); views.forEach { it.fx(0f, dir, 1) }; bmp.recycle(); cleanup = null }
+        val done = { holder.overlay.remove(ghost); views.forEach { it.fx(0f, dir, 1) }; bmp.recycle(); cleanup = null }
         a.addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(an: Animator) { if (cleanup != null) done() } })
         cleanup = { a.removeAllListeners(); a.cancel(); done() }
         a.start()
