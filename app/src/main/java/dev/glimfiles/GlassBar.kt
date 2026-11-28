@@ -27,7 +27,12 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
 
 /** Selection circle shown in front of rows in Select mode (iOS style). */
 class CheckDot(ctx: Context, private val accent: Int) : View(ctx) {
-    var on = false; set(v) { field = v; invalidate() }
+    var on = false; private set
+    fun set(v: Boolean, animate: Boolean) {
+        val was = on; on = v; invalidate()
+        if (animate && v && !was) { scaleX = 0.6f; scaleY = 0.6f; animate().scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start() }
+        else if (!v) { animate().cancel(); scaleX = 1f; scaleY = 1f }
+    }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val r = w / 2 - 1.5f.dp

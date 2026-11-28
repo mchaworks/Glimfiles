@@ -1,0 +1,161 @@
+package dev.glimfiles
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.Interpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
+import android.widget.ImageView
+import android.widget.TextView
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.round
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Damped-spring step response as an Interpolator (from Glimkey's Motion.kt). */
+class SpringInterpolator(damping: Float = 0.62f, omega: Float = 22f) : Interpolator {
+    private val zeta = damping.toDouble().coerceIn(0.05, 0.999)
+    private val w = omega.toDouble()
+    private val wd = w * sqrt(1.0 - zeta * zeta)
+    private val k = zeta * w / wd
+    private val seconds = 4.6 / (zeta * w)
+    val settleMs: Long get() = (seconds * 1000).toLong()
+    override fun getInterpolation(x: Float): Float {
+        if (x >= 1f) return 1f
+        val t = x * seconds
+        return (1.0 - exp(-zeta * w * t) * (cos(wd * t) + k * sin(wd * t))).toFloat()
+    }
+}
+
+enum class BlurDir(val mx: Float, val my: Float) { UP(0f, -1f), DOWN(0f, 1f), LEFT(-1f, 0f), RIGHT(1f, 0f) }
+
+/** Same numbers as Glimkey's SettingsFeel + BlurTextTokens, so Glimfiles moves like the keyboard does. */
+object Feel {
+    const val PRESS_MS = 65L
+    val spring = SpringInterpolator(0.62f, 22f)     // release of a pressed control
+    val pop = SpringInterpolator(0.70f, 30f)        // something changing state / appearing
+    val flow = SpringInterpolator(0.78f, 28f)
+    val outEase = PathInterpolator(0.2f, 0f, 0f, 1f)
+    val inEase = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
+    const val OUT_MS = 190L; const val IN_MS = 300L; const val IN_DELAY_MS = 70L
+    const val TOTAL_MS = IN_DELAY_MS + IN_MS
+    const val SCALE_MIN = 0.90f; const val SHIFT_DP = 5f; const val MAX_BLUR_DP = 6f
+
+    fun animationsOn(c: Context) = Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+
+    /** Keycap press: quick shrink, spring back on release. Never consumes the touch. */
+    @SuppressLint("ClickableViewAccessibility")
+    fun press(v: View, scale: Float) {
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    view.animate().cancel()
+                    if (!animationsOn(view.context)) { view.scaleX = scale; view.scaleY = scale }
+                    else view.animate().scaleX(scale).scaleY(scale).setDuration(PRESS_MS).setInterpolator(outEase).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.animate().cancel()
+                    if (!animationsOn(view.context)) { view.scaleX = 1f; view.scaleY = 1f }
+                    else view.animate().scaleX(1f).scaleY(1f).setDuration(spring.settleMs).setInterpolator(spring).start()
+                }
+            }
+            false
+        }
+    }
+}
+
+/** s: 0 = in place, 1 = gone. sign -1 leaves along [dir], +1 arrives along it. Whole-block version: no blur (too heavy). */
+internal fun View.fx(s: Float, dir: BlurDir, sign: Int) {
+    val c = s.coerceIn(0f, 1f); val k = 1f - c
+    alpha = k * k
+    val sc = 1f - (1f - Feel.SCALE_MIN) * 0.5f * c
+    scaleX = sc; scaleY = sc
+    val d = -sign * Feel.SHIFT_DP * 1.5f * resources.displayMetrics.density * c
+    translationX = dir.mx * d; translationY = dir.my * d
+}
+
+/** Text version: the same, plus a real blur on Android 12+. */
+internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int) {
+    val c = s.coerceIn(0f, 1f); val k = 1f - c
+    alpha = k * k
+    val sc = 1f - (1f - Feel.SCALE_MIN) * c
+    scaleX = sc; scaleY = sc
+    val d = -sign * Feel.SHIFT_DP * 1.5f * resources.displayMetrics.density * c
+    translationX = dir.mx * d; translationY = dir.my * d
+    if (Build.VERSION.SDK_INT >= 31) {
+        val r = round(Feel.MAX_BLUR_DP * resources.displayMetrics.density * c / 0.25f) * 0.25f
+        if ((getTag(R.id.blur_fx_radius) as? Float) != r) {
+            setTag(R.id.blur_fx_radius, r)
+            setRenderEffect(if (r > 0f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL) else null)
+        }
+    }
+}
+
+/** Blur Replace for a block of UI (a snapshot of the old leaves, the new arrives) and for a label. */
+class Swapper(private val ctx: Context) {
+    private var cleanup: (() -> Unit)? = null
+    private var textAnim: ValueAnimator? = null
+    private var lastText = 0L
+
+    fun swap(host: ViewGroup, dir: BlurDir, kids: () -> List<View>, change: () -> Unit) {
+        cleanup?.invoke(); cleanup = null
+        if (host.width <= 0 || host.height <= 0 || !Feel.animationsOn(ctx)) { change(); return }
+        val w = host.width; val h = host.height
+        val bmp = Bitmap.createBitmap((w * .5f).toInt().coerceAtLeast(1), (h * .5f).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        host.draw(Canvas(bmp).apply { scale(.5f, .5f) })
+        val ghost = ImageView(ctx).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_XY; layout(0, 0, w, h) }
+        change()
+        val views = kids()
+        host.overlay.add(ghost)
+        views.forEach { it.fx(1f, dir, 1) }
+        val a = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = Feel.TOTAL_MS; interpolator = LinearInterpolator()
+            addUpdateListener {
+                val ms = it.animatedFraction * Feel.TOTAL_MS
+                ghost.fx(Feel.outEase.getInterpolation((ms / Feel.OUT_MS).coerceIn(0f, 1f)), dir, -1)
+                val x = ((ms - Feel.IN_DELAY_MS) / Feel.IN_MS).coerceIn(0f, 1f)
+                views.forEach { v -> v.fx(1f - Feel.inEase.getInterpolation(x), dir, 1) }
+            }
+        }
+        val done = { host.overlay.remove(ghost); views.forEach { it.fx(0f, dir, 1) }; bmp.recycle(); cleanup = null }
+        a.addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(an: Animator) { if (cleanup != null) done() } })
+        cleanup = { a.removeAllListeners(); a.cancel(); done() }
+        a.start()
+    }
+
+    fun swapText(tv: TextView, text: String, dir: BlurDir) {
+        if (tv.text.toString() == text) return
+        val now = SystemClock.uptimeMillis(); val rapid = now - lastText < 160; lastText = now
+        textAnim?.let { it.removeAllListeners(); it.cancel() }
+        if (rapid || tv.width <= 0 || !Feel.animationsOn(ctx)) { tv.text = text; tv.blurFx(0f, dir, 1); return }
+        val total = Feel.OUT_MS + Feel.IN_MS
+        var swapped = false
+        textAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = total; interpolator = LinearInterpolator()
+            addUpdateListener {
+                val ms = it.animatedFraction * total
+                if (ms < Feel.OUT_MS) tv.blurFx(Feel.outEase.getInterpolation(ms / Feel.OUT_MS), dir, -1)
+                else {
+                    if (!swapped) { swapped = true; tv.text = text }
+                    tv.blurFx(1f - Feel.inEase.getInterpolation(((ms - Feel.OUT_MS) / Feel.IN_MS).coerceIn(0f, 1f)), dir, 1)
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(an: Animator) { tv.text = text; tv.blurFx(0f, dir, 1) } })
+            start()
+        }
+    }
+}

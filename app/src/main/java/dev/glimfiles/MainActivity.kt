@@ -78,6 +78,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var backBtn: View
     private lateinit var selectBtn: TextView
     private val adapter = Adapter()
+    private val motion = Swapper(this)
+    private var navDir = BlurDir.LEFT
+    private var barMode = ""
 
     // ---- tokens (same roles as Glimkey's SettingsUi) ----
     private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -141,6 +144,7 @@ class MainActivity : AppCompatActivity() {
         background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(glassFill()); setStroke(1.dp, hair) }
         addView(ImageView(context).apply { setImageResource(icon); setColorFilter(onSurface) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
         setOnClickListener { act() }
+        Feel.press(this, 0.9f)
     }
 
     private fun build() {
@@ -153,6 +157,7 @@ class MainActivity : AppCompatActivity() {
             text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0)
             background = GradientDrawable().apply { cornerRadius = 22.dp.toFloat(); setColor(glassFill()); setStroke(1.dp, hair) }
             setOnClickListener { if (selectMode) endSelect() else { selectMode = true; refresh() } }
+            Feel.press(this, 0.94f)
         }
         top.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
         top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
@@ -174,16 +179,19 @@ class MainActivity : AppCompatActivity() {
         }
         list = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter; itemAnimator = null
-            clipToPadding = false; setPadding(0, 6.dp, 0, 150.dp)
+            clipToPadding = false; setPadding(0, 230.dp, 0, 150.dp); setBackgroundColor(pageBg)
         }
+        page.setBackgroundColor(pageBg)
         page.addView(top); page.addView(titleTv); page.addView(sub); page.addView(crumbScroll)
         page.addView(search, LinearLayout.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 4.dp, 16.dp, 6.dp) })
-        page.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(page, FrameLayout.LayoutParams(-1, -1))
+        root.addView(list, FrameLayout.LayoutParams(-1, -1))
+        root.addView(page, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        page.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ -> val h = b - t + 6.dp; if (list.paddingTop != h) list.setPadding(0, h, 0, list.paddingBottom) }
 
         bar = GlassBar(this, { list }, glassFill())
         barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 0, 8.dp, 0) }
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
+        bar.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
@@ -201,22 +209,22 @@ class MainActivity : AppCompatActivity() {
         addView(ImageView(context).apply { setImageResource(icon); setColorFilter(c) }, LinearLayout.LayoutParams(24.dp, 24.dp))
         addView(TextView(context).apply { text = label; textSize = 11f; typeface = medium; setTextColor(c); gravity = Gravity.CENTER; maxLines = 1 })
         setOnClickListener { act() }
+        Feel.press(this, 0.88f)
     }
 
     private fun needSel(): Boolean { if (sel.isEmpty()) toast("Select items first"); return sel.isNotEmpty() }
     private fun endSelect() { selectMode = false; sel.clear(); refresh() }
 
     private fun refreshBar() {
-        barRow.removeAllViews()
-        bar.visibility = if (cwd == "") View.GONE else View.VISIBLE
-        when {
-            selectMode -> listOf(
+        val mode = when { cwd == "" -> "home"; selectMode -> "select"; clip.isNotEmpty() -> "paste"; else -> "nav" }
+        val items = when (mode) {
+            "select" -> listOf(
                 item(R.drawable.ic_copy, "Copy") { if (needSel()) { clip = sel.toList(); cut = false; endSelect() } },
                 item(R.drawable.ic_move, "Move") { if (needSel()) { clip = sel.toList(); cut = true; endSelect() } },
                 item(R.drawable.ic_delete, "Delete", true) { if (needSel()) confirmDelete() },
                 item(R.drawable.ic_more, "More") { if (needSel()) moreMenu() },
             )
-            clip.isNotEmpty() -> listOf(
+            "paste" -> listOf(
                 item(R.drawable.ic_paste, "Paste ${clip.size}") { paste() },
                 item(R.drawable.ic_close, "Cancel") { clip = emptyList(); refresh() },
             )
@@ -226,8 +234,33 @@ class MainActivity : AppCompatActivity() {
                 item(R.drawable.ic_add, "New") { newMenu() },
                 item(R.drawable.ic_more, "More") { mainMenu() },
             )
-        }.forEach { barRow.addView(it) }
-        bar.pulse()
+        }
+        val fill = { barRow.removeAllViews(); items.forEach { barRow.addView(it) } }
+        if (mode == "home") {
+            if (bar.visibility == View.VISIBLE && barMode != "home") {
+                bar.animate().cancel()
+                bar.animate().translationY(110.dp.toFloat()).alpha(0f).setDuration(200).setInterpolator(Feel.outEase).withEndAction { if (cwd == "") bar.visibility = View.GONE }.start()
+            }
+            barMode = mode; return
+        }
+        val barHidden = bar.visibility != View.VISIBLE || bar.alpha < 1f || barMode == "home"
+        if (barHidden) {
+            bar.animate().cancel(); fill()
+            bar.visibility = View.VISIBLE; bar.translationY = 110.dp.toFloat(); bar.alpha = 0f
+            bar.animate().translationY(0f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        } else if (mode != barMode) motion.swap(barRow, BlurDir.UP, { (0 until barRow.childCount).map { barRow.getChildAt(it) } }) { fill() }
+        else fill()
+        barMode = mode
+        bar.pulse(700)
+    }
+
+    private fun fade(v: View, show: Boolean) {
+        if (v.tag == show) return
+        v.tag = show; v.animate().cancel()
+        if (show) {
+            v.visibility = View.VISIBLE; v.alpha = 0f; v.scaleX = 0.8f; v.scaleY = 0.8f
+            v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        } else v.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(150).withEndAction { if (v.tag == false) v.visibility = View.INVISIBLE }.start()
     }
 
     private fun showSearch() { search.visibility = View.VISIBLE; search.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search, 0) }
@@ -245,11 +278,24 @@ class MainActivity : AppCompatActivity() {
     private fun load(path: String) {
         if (cwd != "") (list.layoutManager as LinearLayoutManager).let { m -> scrollAt[cwd] = m.findFirstVisibleItemPosition().coerceAtLeast(0) to (list.getChildAt(0)?.top ?: 0) }
         val my = ++gen
-        if (path == "") { cwd = ""; all = emptyList(); sel.clear(); selectMode = false; hideSearch(); buildRows(); return }
+        navDir = if (path == "") BlurDir.RIGHT else if (cwd == "" || path.startsWith(cwd.trimEnd('/') + "/")) BlurDir.LEFT else BlurDir.RIGHT
+        if (path == "") {
+            if (cwd == "") { buildRows(); return }
+            motion.swap(list, navDir, { listOf(list) }) { cwd = ""; all = emptyList(); sel.clear(); selectMode = false; hideSearch(); buildRows() }
+            return
+        }
         ex.execute {
             try {
                 val l = Fs.list(path)
-                ui.post { if (my == gen) { if (path != cwd) { hideSearch(); selectMode = false }; cwd = path; all = l; sel.removeAll { p -> l.none { it.path == p } }; buildRows(true) } }
+                ui.post {
+                    if (my != gen) return@post
+                    val navigating = path != cwd
+                    val change = {
+                        if (navigating) { hideSearch(); selectMode = false }
+                        cwd = path; all = l; sel.removeAll { p -> l.none { it.path == p } }; buildRows(true)
+                    }
+                    if (navigating) motion.swap(list, navDir, { listOf(list) }) { change() } else change()
+                }
             } catch (e: Exception) { ui.post { if (my == gen) toast(e.message ?: "Error") } }
         }
     }
@@ -287,11 +333,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun refresh() {
         val home = cwd == ""
-        titleTv.text = when { home -> "Browse"; selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"; else -> File(cwd).name.ifEmpty { "/" } }
+        motion.swapText(titleTv, when { home -> "Browse"; selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"; else -> File(cwd).name.ifEmpty { "/" } }, navDir)
         sub.text = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
         sub.visibility = if (sub.text.isEmpty()) View.GONE else View.VISIBLE
-        backBtn.visibility = if (home) View.INVISIBLE else View.VISIBLE
-        selectBtn.visibility = if (home) View.GONE else View.VISIBLE
+        fade(backBtn, !home); fade(selectBtn, !home)
         selectBtn.text = if (selectMode) "Done" else "Select"
         crumbScroll.visibility = if (home) View.GONE else View.VISIBLE
         if (!home) crumbsFor(cwd)
@@ -363,6 +408,7 @@ class MainActivity : AppCompatActivity() {
             addView(content, LayoutParams(-1, -2))
             div.setBackgroundColor(hair)
             addView(div, LayoutParams(-1, 1))
+            Feel.press(this, 0.985f)
         }
         fun bind(pos: Int, r: Row) {
             val first = pos == 0 || rows[pos - 1].kind == 0
@@ -372,7 +418,8 @@ class MainActivity : AppCompatActivity() {
             val checked = e != null && e.path in sel
             background = GradientDrawable().apply { setColor(if (checked) selectedBg else surface); cornerRadii = floatArrayOf(t, t, t, t, b, b, b, b) }
             val dotOn = selectMode && e != null
-            dot.visibility = if (dotOn) View.VISIBLE else View.GONE; dot.on = checked
+            val same = dot.tag == e?.path; dot.tag = e?.path
+            dot.visibility = if (dotOn) View.VISIBLE else View.GONE; dot.set(checked, same)
             (div.layoutParams as LayoutParams).apply { marginStart = 72.dp + if (dotOn) 36.dp else 0; height = 1 }
             div.visibility = if (last) View.GONE else View.VISIBLE
             if (e != null) {
