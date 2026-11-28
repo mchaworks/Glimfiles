@@ -86,6 +86,8 @@ class MorphMenu(
             leftMargin = (aw - 22.dp) / 2; topMargin = (ah - 22.dp) / 2
         })
 
+        var closing = false; var handed = false; var last = 0L; var pending: (() -> Unit)? = null
+
         /** One frame of the morph for the spring's raw value. */
         fun render(raw: Float) {
             val cl = raw.coerceIn(0f, 1f)
@@ -99,11 +101,13 @@ class MorphMenu(
             lp.leftMargin = l.toInt(); lp.topMargin = t.toInt(); lp.width = w.toInt(); lp.height = h.toInt()
             card.cornerRadius = rad
             card.layoutParams = lp; card.invalidateOutline()
-            val cs = 1f + (raw - cl) * 0.6f                                                      // squeeze / swell around the overshoot
+            val cs = 1f + (raw - cl) * 0.25f                                                      // squeeze / swell around the overshoot
             card.scaleX = cs; card.scaleY = cs
 
-            val anchorScale = (1f - cl / LiquidMorph.ANCHOR_FADE).coerceIn(0f, 1f)
+            // opening: the button shrinks into the blob; closing: it re-forms under the returning blob, a little smaller and fainter
+            val anchorScale = if (closing) 0.86f + 0.14f * (1f - cl / 0.4f).coerceIn(0f, 1f) else (1f - cl / LiquidMorph.ANCHOR_FADE).coerceIn(0f, 1f)
             anchor.scaleX = anchorScale; anchor.scaleY = anchorScale
+            anchor.alpha = if (closing) (1f - cl / 0.4f).coerceIn(0f, 1f) else 1f
             lay.showNeck = LiquidMorph.neck(lay.neck, aCx, aCy, ah / 2f * anchorScale, l, t, l + w, t + h, rad,
                 abs(pathT - sizeT) * LiquidMorph.NECK_GAIN, d)
             lay.invalidate()
@@ -120,12 +124,20 @@ class MorphMenu(
         card.pulse(2500)
         layer = lay
         val spring = LiquidMorph.Spring().apply { target = 1f }
-        var closing = false; var handed = false; var last = 0L; var pending: (() -> Unit)? = null
-
         fun finishClose() {
             root.removeView(lay); layer = null; closer = {}
-            anchor.scaleX = 1f; anchor.scaleY = 1f; anchor.alpha = 1f
+            anchor.animate().cancel(); anchor.scaleX = 1f; anchor.scaleY = 1f; anchor.alpha = 1f
             pending?.invoke()
+        }
+        /** The blob has reached the button: the glass dissolves into it while the button springs the last bit back to size. */
+        fun handoff() {
+            lay.showNeck = false; layer = null; closer = {}
+            anchor.scaleX = 0.92f; anchor.scaleY = 0.92f; anchor.alpha = 1f
+            anchor.animate().scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+            card.pulse(600)
+            card.animate().alpha(0f).setDuration(200).setInterpolator(Feel.outEase).withEndAction {
+                root.removeView(lay); pending?.invoke()
+            }.start()
         }
         val frame = object : Choreographer.FrameCallback {
             override fun doFrame(ns: Long) {
@@ -133,7 +145,7 @@ class MorphMenu(
                 if (last == 0L) last = ns
                 val dt = ((ns - last) / 1e9f).coerceIn(0f, 0.05f); last = ns
                 spring.step(dt)
-                if (closing && !handed && spring.x <= 0f) { handed = true; render(0f); finishClose(); return }   // the real button takes over
+                if (closing && !handed && spring.x <= 0.03f) { handed = true; render(0f); handoff(); return }   // the real button takes over
                 render(spring.x)
                 if (closing || !spring.settled) Choreographer.getInstance().postFrameCallback(this)
                 else { spring.x = spring.target; spring.v = 0f; render(1f) }
@@ -144,7 +156,8 @@ class MorphMenu(
             closing = true; pending = then
             light.animate().cancel(); light.animate().alpha(0f).setDuration(60).start()
             if (!animOn) { finishClose(); return@close }
-            spring.target = 0f; spring.v += LiquidMorph.CLOSE_VELOCITY_HINT; last = 0L
+            spring.target = 0f; spring.stiffness = LiquidMorph.CLOSE_STIFFNESS; spring.damping = LiquidMorph.CLOSE_DAMPING
+            spring.v += LiquidMorph.CLOSE_VELOCITY_HINT; last = 0L
             Choreographer.getInstance().postFrameCallback(frame)
         }
         lay.setOnClickListener { dismiss() }
@@ -172,7 +185,7 @@ class MorphMenu(
         }
 
         // ---- open ----
-        if (!animOn) { anchor.alpha = 0f; spring.x = 1f; render(1f); return }
+        if (!animOn) { spring.x = 1f; render(1f); anchor.alpha = 0f; return }
         render(0f)
         Choreographer.getInstance().postFrameCallback(frame)
     }

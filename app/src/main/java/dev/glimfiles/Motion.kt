@@ -46,9 +46,9 @@ enum class BlurDir(val mx: Float, val my: Float) { UP(0f, -1f), DOWN(0f, 1f), LE
 /** Same numbers as Glimkey's SettingsFeel + BlurTextTokens, so Glimfiles moves like the keyboard does. */
 object Feel {
     const val PRESS_MS = 65L
-    val spring = SpringInterpolator(0.62f, 22f)     // release of a pressed control
-    val pop = SpringInterpolator(0.70f, 30f)        // something changing state / appearing
-    val flow = SpringInterpolator(0.78f, 28f)
+    val spring = SpringInterpolator(0.80f, 17f)     // release of a pressed control: a soft landing, no snap
+    val pop = SpringInterpolator(0.88f, 15f)        // something changing state / appearing: slow arrival, barely any overshoot
+    val flow = SpringInterpolator(0.92f, 14f)
     val outEase = PathInterpolator(0.2f, 0f, 0f, 1f)
     val inEase = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
     const val OUT_MS = 190L; const val IN_MS = 300L; const val IN_DELAY_MS = 70L

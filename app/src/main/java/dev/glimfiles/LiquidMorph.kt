@@ -14,17 +14,20 @@ import kotlin.math.min
  *  - the menu blob travels from the trigger to its place on a back-out curve (the "string pull" overshoot),
  *  - its size follows a separate ease-out, so it keeps stretching after it has arrived,
  *  - a neck joins the two blobs, thickest at peak stretch,
- *  - on close the spring is kicked backwards (hint -2.5) so the blob rubber-bands into the trigger before it takes over.
+ *  - on close the spring is nudged backwards and the blob settles into the trigger, which then springs back in.
+ * Tuned calmer than the original (critically damped feel, mild pull, thin neck): the original reads as bouncy on a phone.
  */
 object LiquidMorph {
     const val MASS = 1f
-    const val STIFFNESS = 120f          // omega0 ~ 11 rad/s
-    const val DAMPING = 16f             // zeta ~ 0.73
-    const val CLOSE_VELOCITY_HINT = -2.5f
+    const val STIFFNESS = 80f           // omega0 ~ 9 rad/s: unhurried
+    const val DAMPING = 15f             // zeta ~ 0.84: a hair of overshoot, then it settles
+    const val CLOSE_STIFFNESS = 150f    // closing is quicker than opening
+    const val CLOSE_DAMPING = 22f       // zeta ~ 0.9
+    const val CLOSE_VELOCITY_HINT = -0.8f
     const val ANCHOR_FADE = 0.4f        // anchor is gone once raw reaches this
-    const val BACK_AMPLITUDE = 2.5f
-    const val NECK_GAIN = 150f          // neck = |pathT - sizeT| * 150, clamped to 0..28 dp
-    const val NECK_MAX_DP = 28f
+    const val BACK_AMPLITUDE = 1.15f    // mild pull (original 2.5)
+    const val NECK_GAIN = 110f          // neck = |pathT - sizeT| * gain, clamped to 0..NECK_MAX_DP
+    const val NECK_MAX_DP = 18f
 
     val sizeEase = PathInterpolator(0.35f, 0.91f, 0.33f, 0.97f)   // linearToEaseOut
 
@@ -33,11 +36,12 @@ object LiquidMorph {
 
     class Spring {
         var x = 0f; var v = 0f; var target = 0f
+        var stiffness = STIFFNESS; var damping = DAMPING
         fun step(dt: Float) {
             var left = dt
             while (left > 0f) {
                 val h = min(left, 1f / 240f)
-                v += (-STIFFNESS * (x - target) - DAMPING * v) / MASS * h
+                v += (-stiffness * (x - target) - damping * v) / MASS * h
                 x += v * h
                 left -= h
             }
