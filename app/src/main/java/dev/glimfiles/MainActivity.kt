@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bar: GlassBar
     private lateinit var barRow: LinearLayout
     private lateinit var backBtn: View
+    private lateinit var moreBtn: View
     private lateinit var selectBtn: TextView
     private val adapter = Adapter()
     private val motion = Swapper(this)
@@ -199,7 +200,8 @@ class MainActivity : AppCompatActivity() {
         topRow.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
         topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
         topRow.addView(selectWrap, LinearLayout.LayoutParams(88.dp, 44.dp).apply { rightMargin = 10.dp })
-        topRow.addView(circle(R.drawable.ic_more) { mainMenu() }, LinearLayout.LayoutParams(44.dp, 44.dp))
+        moreBtn = circle(R.drawable.ic_more) { mainMenu() }
+        topRow.addView(moreBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
 
         // large title block: first item of the list, so it scrolls with the content
         titleTv = TextView(this).apply { textSize = 34f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
@@ -833,19 +835,32 @@ class MainActivity : AppCompatActivity() {
         "File" to { ask("File name", "") { n -> busy("Creating…") { Fs.touch(File(cwd, n).path) } } },
     ))
 
+    /** Menus of the top buttons grow out of the button itself (container morph) and fold back into it. */
+    private fun topMenu(anchor: View, icon: Int, m: List<MenuEntry>) =
+        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, 0xF4), hair, onSurface, errorC, selectedBg, medium)
+            .show(list, 0, 0, anchor, icon)
+
     private fun mainMenu() {
-        val m = mutableListOf<Pair<String, () -> Unit>>()
-        if (cwd != "" && !virtual) m += "New folder" to { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } }
-        if (cwd != "") m += "Refresh" to { load(cwd) }
-        if (cwd != "") m += (if (grid) "List view" else "Icon view") to { toggleGrid() }
-        m += "Sort by…" to { sortMenu() }
-        m += (if (hidden) "Hide hidden files" else "Show hidden files") to { toggleHidden() }
-        m += (if (cols) "Hide size column" else "Show size column") to { toggleCols() }
-        m += "Root access: " + (if (Fs.root) "on" else "off") to { toggleRoot() }
-        choose("Glimfiles", m)
+        val m = mutableListOf<MenuEntry>()
+        if (cwd != "" && !virtual) m += MenuEntry("New folder", R.drawable.ic_add) { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } }
+        if (cwd != "") m += MenuEntry("Refresh", R.drawable.ic_refresh) { load(cwd) }
+        if (cwd != "") m += MenuEntry(if (grid) "List view" else "Icon view", if (grid) R.drawable.ic_list else R.drawable.ic_grid) { toggleGrid() }
+        m += MenuEntry("Sort by…", R.drawable.ic_sort) { sortMenu(true) }
+        m += MenuEntry("Hidden files", if (hidden) R.drawable.ic_check else 0) { toggleHidden() }
+        m += MenuEntry("Size column", if (cols) R.drawable.ic_check else 0) { toggleCols() }
+        m += MenuEntry("Root access", if (Fs.root) R.drawable.ic_check else 0) { toggleRoot() }
+        topMenu(moreBtn, R.drawable.ic_more, m)
     }
 
-    private fun sortMenu() = choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") }))
+    /** From the top "…" menu it folds out of that button again; from the Sort row on Browse it stays the bottom sheet. */
+    private fun sortMenu(fromTop: Boolean = false) {
+        if (!fromTop) { choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") })); return }
+        topMenu(moreBtn, R.drawable.ic_more, listOf(
+            MenuEntry("Name", if (sort == "name") R.drawable.ic_check else 0) { setSort("name") },
+            MenuEntry("Size", if (sort == "size") R.drawable.ic_check else 0) { setSort("size") },
+            MenuEntry("Date", if (sort == "date") R.drawable.ic_check else 0) { setSort("date") },
+        ))
+    }
     private fun setSort(s: String) { sort = s; prefs.edit().putString("sort", s).apply(); buildRows() }
     private fun toggleGrid() { grid = !grid; prefs.edit().putBoolean("grid", grid).apply(); buildRows() }
     private fun toggleCols() { cols = !cols; prefs.edit().putBoolean("cols", cols).apply(); buildRows() }
