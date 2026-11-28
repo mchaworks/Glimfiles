@@ -724,41 +724,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- Browse page: storage card ----
+    /** Clean iOS-Settings-style storage card: label, one big number, a flat rounded bar, two captions. */
     private inner class StorageCard : LinearLayout(this@MainActivity) {
-        val ttl = TextView(context).apply { textSize = 15f; typeface = medium; setTextColor(onSurfaceVar) }
-        val num = TextView(context).apply { textSize = 32f; typeface = bold; setTextColor(onSurface) }
-        val unit = TextView(context).apply { textSize = 15f; typeface = medium; setTextColor(onSurfaceVar); setPadding(5.dp, 0, 0, 0) }
-        val note = TextView(context).apply { textSize = 13f; setTextColor(onSurfaceVar) }
-        val ring = RingView(context, primary, onSurface, onSurfaceVar, bold)
+        val ttl = TextView(context).apply { textSize = 14f; typeface = medium; setTextColor(onSurfaceVar) }
+        val num = TextView(context).apply { textSize = 36f; typeface = bold; setTextColor(onSurface); letterSpacing = -0.02f }
+        val unit = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurfaceVar); setPadding(6.dp, 0, 0, 0) }
+        val used = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
+        val total = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
+        val usage = UsageBar(context, primary, primary, (onSurface and 0x00FFFFFF) or (0x14 shl 24))
         var key = ""
         init {
-            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            orientation = VERTICAL
             layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 4.dp, 16.dp, 4.dp) }
-            setPadding(20.dp, 20.dp, 22.dp, 20.dp)
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(ColorUtils.compositeColors((primary and 0x00FFFFFF) or (0x2A shl 24), surface), surface)).apply {
-                cornerRadius = 30.dp.toFloat(); setStroke(1.dp, ColorUtils.setAlphaComponent(primary, 0x22))
-            }
-            addView(ring, LayoutParams(92.dp, 92.dp).apply { marginEnd = 20.dp })
-            val col = LinearLayout(context).apply {
-                orientation = VERTICAL
-                addView(ttl)
-                addView(LinearLayout(context).apply { gravity = Gravity.BOTTOM; addView(num); addView(unit, LayoutParams(-2, -2).apply { bottomMargin = 6.dp }) }, LayoutParams(-2, -2).apply { topMargin = 2.dp })
-                addView(note, LayoutParams(-2, -2).apply { topMargin = 4.dp })
-            }
-            addView(col, LayoutParams(0, -2, 1f))
+            setPadding(22.dp, 20.dp, 22.dp, 18.dp)
+            background = round(surface, 28)
+            addView(ttl)
+            addView(LinearLayout(context).apply { gravity = Gravity.BOTTOM; addView(num); addView(unit, LayoutParams(-2, -2).apply { bottomMargin = 7.dp }) }, LayoutParams(-2, -2).apply { topMargin = 2.dp })
+            addView(usage, LayoutParams(-1, 10.dp).apply { topMargin = 14.dp })
+            addView(LinearLayout(context).apply { addView(used, LayoutParams(0, -2, 1f)); addView(total) }, LayoutParams(-1, -2).apply { topMargin = 8.dp })
             Feel.press(this, 0.985f)
         }
         fun bind(s: StorageInfo) {
             ttl.text = s.title
             val fr = size(s.total - s.used); val i = fr.indexOf(' ')
             num.text = if (i > 0) fr.substring(0, i) else fr; unit.text = (if (i > 0) fr.substring(i + 1) else "") + " free"
-            note.text = "${size(s.used)} used of ${size(s.total)}"
+            used.text = "${size(s.used)} used"; total.text = size(s.total)
             val f = if (s.total > 0) s.used.toFloat() / s.total else 0f
             val k = "${s.path}:${s.used}"
             if (key != k) {
                 val first = key.isEmpty(); key = k
-                if (first && Feel.animationsOn(context)) ValueAnimator.ofFloat(0f, f).apply { duration = 900; interpolator = Feel.outEase; addUpdateListener { ring.frac = it.animatedValue as Float }; start() }
-                else ring.frac = f
+                if (first && Feel.animationsOn(context)) ValueAnimator.ofFloat(0f, f).apply { duration = 800; interpolator = Feel.outEase; addUpdateListener { usage.frac = it.animatedValue as Float }; start() }
+                else usage.frac = f
             }
             setOnClickListener { load(s.path) }
         }

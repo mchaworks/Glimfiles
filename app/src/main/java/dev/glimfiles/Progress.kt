@@ -211,34 +211,3 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
 
     fun hideNow() { removeCallbacks(hideRun); hideRun.run() }
 }
-
-/** Storage ring: gradient arc with round caps over a soft track, percent in the middle. */
-class RingView(ctx: Context, private val accent: Int, private val ink: Int, private val inkVar: Int, private val face: Typeface) : View(ctx) {
-    var frac = 0f
-        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
-    private val d = resources.displayMetrics.density
-    private val stroke = 10f * d
-    private val trackP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke; color = (accent and 0x00FFFFFF) or (0x26 shl 24) }
-    private val arcP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke; strokeCap = Paint.Cap.ROUND }
-    private val big = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textAlign = Paint.Align.CENTER; typeface = face; textSize = 19f * d }
-    private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = inkVar; textAlign = Paint.Align.CENTER; typeface = face; textSize = 10.5f * d }
-    private val oval = RectF()
-
-    private fun lighten(c: Int, f: Float) = Color.rgb((Color.red(c) + (255 - Color.red(c)) * f).toInt(), (Color.green(c) + (255 - Color.green(c)) * f).toInt(), (Color.blue(c) + (255 - Color.blue(c)) * f).toInt())
-
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat(); val cx = w / 2; val cy = h / 2
-        val rad = min(w, h) / 2 - stroke / 2
-        oval.set(cx - rad, cy - rad, cx + rad, cy + rad)
-        c.drawCircle(cx, cy, rad, trackP)
-        val sweep = if (frac <= 0f) 0f else maxOf(frac * 360f, 6f)
-        if (sweep > 0f) {
-            val f = (sweep / 360f).coerceIn(0.02f, 0.98f)
-            arcP.shader = SweepGradient(cx, cy, intArrayOf(accent, lighten(accent, .45f), lighten(accent, .45f)), floatArrayOf(0f, f, 1f))
-            c.save(); c.rotate(-90f, cx, cy); c.drawArc(oval, 0f, sweep, false, arcP); c.restore()
-        }
-        val pctText = "${(frac * 100).toInt()}%"
-        c.drawText(pctText, cx, cy + 2f * d, big)
-        c.drawText("used", cx, cy + 15f * d, small)
-    }
-}
