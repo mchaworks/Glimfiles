@@ -78,6 +78,26 @@ object Feel {
     }
 }
 
+/** ColorOS 17 squish: the control stretches wider and flatter under the finger, then springs back. Never consumes the touch. */
+@SuppressLint("ClickableViewAccessibility")
+fun Feel.squish(v: View, sx: Float = 1.07f, sy: Float = 0.91f) {
+    v.setOnTouchListener { view, e ->
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                view.animate().cancel()
+                if (!animationsOn(view.context)) { view.scaleX = sx; view.scaleY = sy }
+                else view.animate().scaleX(sx).scaleY(sy).setDuration(PRESS_MS).setInterpolator(outEase).start()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                view.animate().cancel()
+                if (!animationsOn(view.context)) { view.scaleX = 1f; view.scaleY = 1f }
+                else view.animate().scaleX(1f).scaleY(1f).setDuration(spring.settleMs).setInterpolator(spring).start()
+            }
+        }
+        false
+    }
+}
+
 /** s: 0 = in place, 1 = gone. sign -1 leaves along [dir], +1 arrives along it. Whole-block version: no blur (too heavy). */
 internal fun View.fx(s: Float, dir: BlurDir, sign: Int) {
     val c = s.coerceIn(0f, 1f); val k = 1f - c

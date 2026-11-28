@@ -44,7 +44,7 @@ import java.util.concurrent.Executors
 
 /** One line of the list: a section header (0), an item (1: file or place) or the empty note (2). */
 private class Row(val kind: Int, val text: String = "", val sub: String = "", val e: Entry? = null, val color: Int = 0,
-                  val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null)
+                  val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null, val glyph: String = "", val pin: String? = null)
 
 class MainActivity : AppCompatActivity() {
     private val ex = Executors.newSingleThreadExecutor()
@@ -81,6 +81,13 @@ class MainActivity : AppCompatActivity() {
     private val motion = Swapper(this)
     private var navDir = BlurDir.LEFT
     private var barMode = ""
+    private var cols = false
+    private var plusOn = false
+    private var scrollHidden = false
+    private var lastX = 0f; private var lastY = 0f
+    private lateinit var plus: GlassBar
+    private lateinit var island: Island
+    private lateinit var topScrim: View
 
     // ---- tokens (same roles as Glimkey's SettingsUi) ----
     private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -106,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences("glimfiles", MODE_PRIVATE)
         Fs.root = prefs.getBoolean("root", false)
         hidden = prefs.getBoolean("hidden", false)
+        cols = prefs.getBoolean("cols", false)
         sort = prefs.getString("sort", "name") ?: "name"
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
@@ -120,6 +128,11 @@ class MainActivity : AppCompatActivity() {
             }
         })
         load("")
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lastX = ev.rawX; lastY = ev.rawY }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onResume() { super.onResume(); if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) }
@@ -144,7 +157,7 @@ class MainActivity : AppCompatActivity() {
         background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(glassFill()); setStroke(1.dp, hair) }
         addView(ImageView(context).apply { setImageResource(icon); setColorFilter(onSurface) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
         setOnClickListener { act() }
-        Feel.press(this, 0.9f)
+        Feel.squish(this, 1.08f, 0.9f)
     }
 
     private fun build() {
@@ -157,7 +170,7 @@ class MainActivity : AppCompatActivity() {
             text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0)
             background = GradientDrawable().apply { cornerRadius = 22.dp.toFloat(); setColor(glassFill()); setStroke(1.dp, hair) }
             setOnClickListener { if (selectMode) endSelect() else { selectMode = true; refresh() } }
-            Feel.press(this, 0.94f)
+            Feel.squish(this, 1.06f, 0.92f)
         }
         top.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
         top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
@@ -181,23 +194,53 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter; itemAnimator = null
             clipToPadding = false; setPadding(0, 230.dp, 0, 150.dp); setBackgroundColor(pageBg)
         }
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (dy > 12) scrollBar(true) else if (dy < -12) scrollBar(false)
+                updateScrim()
+            }
+        })
         page.setBackgroundColor(pageBg)
         page.addView(top); page.addView(titleTv); page.addView(sub); page.addView(crumbScroll)
         page.addView(search, LinearLayout.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 4.dp, 16.dp, 6.dp) })
         root.addView(list, FrameLayout.LayoutParams(-1, -1))
+        // soft fade under the header and above the floating bar (stands in for ColorOS 17's progressive blur)
+        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg, pageBg and 0x00FFFFFF)); alpha = 0f }
+        root.addView(topScrim, FrameLayout.LayoutParams(-1, 30.dp, Gravity.TOP))
         root.addView(page, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-        page.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ -> val h = b - t + 6.dp; if (list.paddingTop != h) list.setPadding(0, h, 0, list.paddingBottom) }
+        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, pageBg)) }
+        root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
+        page.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ ->
+            val h = b - t + 6.dp; if (list.paddingTop != h) list.setPadding(0, h, 0, list.paddingBottom)
+            (topScrim.layoutParams as FrameLayout.LayoutParams).topMargin = b; topScrim.requestLayout()
+        }
 
         bar = GlassBar(this, { list }, glassFill())
         barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 0, 8.dp, 0) }
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
+        bar.enableSlide(barRow, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
+        bar.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
         bar.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
+
+        // the New button floats apart from the bar (ColorOS 17 Documents, iOS 26)
+        plus = GlassBar(this, { list }, glassFill())
+        plus.addView(ImageView(this).apply { setImageResource(R.drawable.ic_add); setColorFilter(onSurface) }, FrameLayout.LayoutParams(26.dp, 26.dp, Gravity.CENTER))
+        plus.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
+        plus.setOnClickListener { newMenu() }
+        Feel.squish(plus, 1.1f, 0.9f)
+        plus.visibility = View.GONE
+        root.addView(plus, FrameLayout.LayoutParams(64.dp, 64.dp, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24.dp, 14.dp) })
+
+        island = Island(this, ColorUtils.setAlphaComponent(surface, 0xF0), hair, onSurface, medium)
+        root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 40.dp })
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
             val s = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             page.setPadding(0, s.top, 0, 0)
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
+            (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
+            (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp; island.requestLayout()
             ins
         }
     }
@@ -209,7 +252,7 @@ class MainActivity : AppCompatActivity() {
         addView(ImageView(context).apply { setImageResource(icon); setColorFilter(c) }, LinearLayout.LayoutParams(24.dp, 24.dp))
         addView(TextView(context).apply { text = label; textSize = 11f; typeface = medium; setTextColor(c); gravity = Gravity.CENTER; maxLines = 1 })
         setOnClickListener { act() }
-        Feel.press(this, 0.88f)
+        Feel.squish(this, 1.1f, 0.88f)
     }
 
     private fun needSel(): Boolean { if (sel.isEmpty()) toast("Select items first"); return sel.isNotEmpty() }
@@ -217,6 +260,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshBar() {
         val mode = when { cwd == "" -> "home"; selectMode -> "select"; clip.isNotEmpty() -> "paste"; else -> "nav" }
+        setPlus(mode == "nav")
+        (bar.layoutParams as FrameLayout.LayoutParams).marginEnd = if (mode == "nav") 98.dp else 24.dp; bar.requestLayout()
         val items = when (mode) {
             "select" -> listOf(
                 item(R.drawable.ic_copy, "Copy") { if (needSel()) { clip = sel.toList(); cut = false; endSelect() } },
@@ -231,7 +276,6 @@ class MainActivity : AppCompatActivity() {
             else -> listOf(
                 item(R.drawable.ic_home, "Browse") { load("") },
                 item(R.drawable.ic_search, "Search") { showSearch() },
-                item(R.drawable.ic_add, "New") { newMenu() },
                 item(R.drawable.ic_more, "More") { mainMenu() },
             )
         }
@@ -245,13 +289,37 @@ class MainActivity : AppCompatActivity() {
         }
         val barHidden = bar.visibility != View.VISIBLE || bar.alpha < 1f || barMode == "home"
         if (barHidden) {
-            bar.animate().cancel(); fill()
+            bar.animate().cancel(); fill(); scrollHidden = false
             bar.visibility = View.VISIBLE; bar.translationY = 110.dp.toFloat(); bar.alpha = 0f
             bar.animate().translationY(0f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
         } else if (mode != barMode) motion.swap(barRow, BlurDir.UP, { (0 until barRow.childCount).map { barRow.getChildAt(it) } }) { fill() }
         else fill()
         barMode = mode
         bar.pulse(700)
+    }
+
+    private fun setPlus(show: Boolean) {
+        if (plusOn == show) return
+        plusOn = show; plus.animate().cancel()
+        if (show) {
+            plus.visibility = View.VISIBLE; plus.translationY = 0f; plus.scaleX = .5f; plus.scaleY = .5f; plus.alpha = 0f
+            plus.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        } else plus.animate().scaleX(.5f).scaleY(.5f).alpha(0f).setDuration(160).withEndAction { if (!plusOn) plus.visibility = View.GONE }.start()
+    }
+
+    /** The floating bar slips away while you scroll down and comes back when you scroll up. */
+    private fun scrollBar(hide: Boolean) {
+        if (hide == scrollHidden || barMode == "home" || barMode == "select" || bar.visibility != View.VISIBLE) return
+        scrollHidden = hide
+        val y = if (hide) 120.dp.toFloat() else 0f
+        listOf<View>(bar, plus).forEach { v ->
+            v.animate().translationY(y).setDuration(if (hide) 200 else Feel.flow.settleMs).setInterpolator(if (hide) Feel.outEase else Feel.flow).start()
+        }
+    }
+
+    private fun updateScrim() {
+        val on = cwd != "" && list.canScrollVertically(-1)
+        if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
     }
 
     private fun fade(v: View, show: Boolean) {
@@ -292,7 +360,7 @@ class MainActivity : AppCompatActivity() {
                     val navigating = path != cwd
                     val change = {
                         if (navigating) { hideSearch(); selectMode = false }
-                        cwd = path; all = l; sel.removeAll { p -> l.none { it.path == p } }; buildRows(true)
+                        scrollBar(false); cwd = path; all = l; sel.removeAll { p -> l.none { it.path == p } }; buildRows(true)
                     }
                     if (navigating) motion.swap(list, navDir, { listOf(list) }) { change() } else change()
                 }
@@ -310,11 +378,17 @@ class MainActivity : AppCompatActivity() {
             sdRoots().forEach { s -> r += Row(1, "SD card", free(s), color = 0xFFF59E0B.toInt(), act = { load(s) }) }
             r += Row(1, "Device root", "/", color = 0xFF8E8E93.toInt(), act = { load("/") })
             if (Fs.root) { r += Row(1, "Data", "/data", color = 0xFFEF4444.toInt(), act = { load("/data") }); r += Row(1, "System", "/system", color = 0xFFEF4444.toInt(), act = { load("/system") }) }
-            val fav = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies").filter { File(int, it).isDirectory }
-            if (fav.isNotEmpty()) { r += Row(0, "Favorites"); fav.forEach { n -> r += Row(1, n, File(int, n).path.removePrefix(int), color = 0xFF4BA3F7.toInt(), act = { load(File(int, n).path) }) } }
+            val fav = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies").map { File(int, it).path }.filter { File(it).isDirectory }
+            val pinned = pins().filter { File(it).isDirectory && it !in fav }
+            if (fav.isNotEmpty() || pinned.isNotEmpty()) {
+                r += Row(0, "Favorites")
+                fav.forEach { p -> r += Row(1, File(p).name, p.removePrefix(int), color = folderColor(p), glyph = folderGlyph(p), act = { load(p) }) }
+                pinned.forEach { p -> r += Row(1, File(p).name, p.removePrefix(int), color = folderColor(p), glyph = folderGlyph(p), act = { load(p) }, pin = p) }
+            }
             r += Row(0, "Settings")
             r += Row(1, "Root access", if (Fs.root) "Folders open through su" else "Allows /data, /system and protected folders", color = 0xFF34C759.toInt(), tile = "su", value = if (Fs.root) "On" else "Off", act = { toggleRoot() })
             r += Row(1, "Hidden files", "Show files starting with a dot", color = 0xFF8E8E93.toInt(), tile = ".", value = if (hidden) "On" else "Off", act = { toggleHidden() })
+            r += Row(1, "Size column", "Show file sizes on the right", color = 0xFFFF9500.toInt(), tile = "kB", value = if (cols) "On" else "Off", act = { toggleCols() })
             r += Row(1, "Sort by", "Folders always first", color = 0xFF5856D6.toInt(), tile = "A", value = sort.replaceFirstChar { it.uppercase() }, act = { sortMenu() })
         } else {
             val l = all.filter { (hidden || !it.name.startsWith(".")) && (query.isEmpty() || it.name.contains(query, true)) }
@@ -342,6 +416,7 @@ class MainActivity : AppCompatActivity() {
         if (!home) crumbsFor(cwd)
         adapter.notifyDataSetChanged()
         refreshBar()
+        list.post { updateScrim() }
     }
 
     private fun crumbsFor(path: String) {
@@ -424,17 +499,20 @@ class MainActivity : AppCompatActivity() {
             div.visibility = if (last) View.GONE else View.VISIBLE
             if (e != null) {
                 name.text = e.name
-                if (e.dir) icon.folder(0xFF4BA3F7.toInt()) else { icon.file(e, night); thumb(icon, e) }
-                meta.text = (if (e.dir) "" else size(e.size) + "  ·  ") + DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(e.mtime)) + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
-                value.visibility = View.GONE; chev.visibility = View.GONE
+                if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
+                val date = DateFormat.getDateInstance(if (cols) DateFormat.SHORT else DateFormat.MEDIUM).format(Date(e.mtime))
+                meta.text = (if (e.dir || cols) "" else size(e.size) + "  ·  ") + date + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
+                value.visibility = if (cols && !e.dir) View.VISIBLE else View.GONE; value.text = if (cols && !e.dir) size(e.size) else ""
+                chev.visibility = View.GONE
                 setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
-                setOnLongClickListener { selectMode = true; toggle(e); true }
+                setOnLongClickListener { if (selectMode) toggle(e) else entryMenu(e); true }
             } else {
                 name.text = r.text; meta.text = r.sub
-                if (r.tile.isEmpty()) icon.folder(r.color) else icon.tile(r.color, r.tile)
+                if (r.tile.isEmpty()) icon.folder(r.color, r.glyph) else icon.tile(r.color, r.tile)
                 value.visibility = if (r.value != null) View.VISIBLE else View.GONE; value.text = r.value.orEmpty()
                 chev.visibility = if (r.value == null) View.VISIBLE else View.GONE
-                setOnClickListener { r.act?.invoke() }; setOnLongClickListener(null)
+                setOnClickListener { r.act?.invoke() }
+                if (r.pin != null) setOnLongClickListener { togglePin(r.pin); true } else setOnLongClickListener(null)
             }
         }
     }
@@ -488,9 +566,8 @@ class MainActivity : AppCompatActivity() {
         busy(if (move) "Moving…" else "Copying…") { items.forEach { if (move) Fs.move(it, dir) else Fs.copy(it, dir) }; clip = emptyList() }
     }
 
-    private fun confirmDelete() {
-        val items = sel.toList()
-        MaterialAlertDialogBuilder(this).setTitle("Delete ${items.size} item(s)?").setMessage("This can't be undone.")
+    private fun confirmDelete(items: List<String> = sel.toList()) {
+        MaterialAlertDialogBuilder(this).setTitle(if (items.size == 1) "Delete ${File(items[0]).name}?" else "Delete ${items.size} items?").setMessage("This can't be undone.")
             .setPositiveButton("Delete") { _, _ -> selectMode = false; sel.clear(); busy("Deleting…") { items.forEach { Fs.delete(it) } } }.setNegativeButton("Cancel", null).show()
     }
 
@@ -534,12 +611,14 @@ class MainActivity : AppCompatActivity() {
         if (cwd != "") { m += "New folder" to { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } }; m += "Refresh" to { load(cwd) } }
         m += "Sort by…" to { sortMenu() }
         m += (if (hidden) "Hide hidden files" else "Show hidden files") to { toggleHidden() }
+        m += (if (cols) "Hide size column" else "Show size column") to { toggleCols() }
         m += "Root access: " + (if (Fs.root) "on" else "off") to { toggleRoot() }
         choose("Glimfiles", m)
     }
 
     private fun sortMenu() = choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") }))
     private fun setSort(s: String) { sort = s; prefs.edit().putString("sort", s).apply(); buildRows() }
+    private fun toggleCols() { cols = !cols; prefs.edit().putBoolean("cols", cols).apply(); buildRows() }
     private fun toggleHidden() { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); buildRows() }
 
     private fun toggleRoot() {
@@ -585,13 +664,86 @@ class MainActivity : AppCompatActivity() {
         try { val r = job(); ui.post { done(r) } } catch (e: Exception) { ui.post { toast(e.message ?: "Error") } }
     }
 
-    /** Runs [job] off the main thread behind a small progress dialog, then reloads the folder. */
+    /** Runs [job] off the main thread while a floating capsule at the top shows progress, then reloads the folder. */
     private fun busy(msg: String, job: () -> Unit) {
-        val dlg: AlertDialog = MaterialAlertDialogBuilder(this).setMessage(msg).setCancelable(false)
-            .setView(ProgressBar(this).apply { isIndeterminate = true; setPadding(0, 16.dp, 0, 8.dp) }).show()
+        island.show(msg)
         ex.execute {
             val err = try { job(); null } catch (e: Exception) { e.message ?: "Error" }
-            ui.post { dlg.dismiss(); err?.let { toast(it) }; if (cwd != "") load(cwd) else buildRows() }
+            ui.post {
+                if (err == null) island.finish("Done") else { island.hideNow(); toast(err) }
+                if (cwd != "") load(cwd) else buildRows()
+            }
         }
+    }
+
+    // ---- folder style, pins, context menu (iOS 26 Files) ----
+    private val folderColors = intArrayOf(0xFF4BA3F7.toInt(), 0xFF34C759.toInt(), 0xFFFF9500.toInt(), 0xFFFF3B30.toInt(), 0xFFAF52DE.toInt(), 0xFFFF2D55.toInt(), 0xFF5AC8FA.toInt(), 0xFF8E8E93.toInt())
+    private val folderGlyphs = listOf("", "⭐", "❤️", "📷", "🎵", "🎬", "📄", "🎮", "💼", "📦")
+    private fun folderColor(p: String) = prefs.getInt("fc:$p", folderColors[0])
+    private fun folderGlyph(p: String) = prefs.getString("fg:$p", "") ?: ""
+    private fun pins(): List<String> = prefs.getStringSet("pins", emptySet())!!.toList().sorted()
+
+    private fun togglePin(p: String) {
+        val set = prefs.getStringSet("pins", emptySet())!!.toMutableSet()
+        if (!set.remove(p)) set.add(p)
+        prefs.edit().putStringSet("pins", set).apply(); buildRows()
+    }
+
+    private fun folderStyle(e: Entry) {
+        val d = BottomSheetDialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(20.dp, 18.dp, 20.dp, 26.dp)
+            val r = 28.dp.toFloat()
+            background = GradientDrawable().apply { setColor(surface); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+        }
+        fun cell(content: View, on: Boolean, w: Int = -2, h: Int = -2, tap: () -> Unit) = FrameLayout(this).apply {
+            background = GradientDrawable().apply { cornerRadius = 14.dp.toFloat(); setColor(if (on) selectedBg else Color.TRANSPARENT) }
+            addView(content, FrameLayout.LayoutParams(w, h, Gravity.CENTER)); setOnClickListener { tap() }; Feel.squish(this, 1.08f, 0.92f)
+        }
+        fun render() {
+            box.removeAllViews()
+            val col = folderColor(e.path); val gl = folderGlyph(e.path)
+            box.addView(TextView(this).apply { text = "Folder style"; textSize = 13.5f; typeface = medium; setTextColor(onSurfaceVar); gravity = Gravity.CENTER })
+            box.addView(FileIcon(this).apply { folder(col, gl) }, LinearLayout.LayoutParams(72.dp, 72.dp).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = 10.dp; bottomMargin = 14.dp })
+            val colorRow = LinearLayout(this)
+            folderColors.forEach { c ->
+                val dotV = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(c) } }
+                colorRow.addView(cell(dotV, c == col, 28.dp, 28.dp) { prefs.edit().putInt("fc:${e.path}", c).apply(); render() }, LinearLayout.LayoutParams(0, 46.dp, 1f))
+            }
+            box.addView(colorRow)
+            folderGlyphs.chunked(5).forEach { chunk ->
+                val gRow = LinearLayout(this)
+                chunk.forEach { g ->
+                    val t = TextView(this).apply { text = if (g.isEmpty()) "None" else g; textSize = if (g.isEmpty()) 12f else 22f; setTextColor(onSurfaceVar); gravity = Gravity.CENTER }
+                    gRow.addView(cell(t, g == gl) { prefs.edit().putString("fg:${e.path}", g).apply(); render() }, LinearLayout.LayoutParams(0, 50.dp, 1f))
+                }
+                box.addView(gRow)
+            }
+            box.addView(TextView(this).apply {
+                text = "Reset"; textSize = 15f; typeface = medium; setTextColor(primary); gravity = Gravity.CENTER
+                setOnClickListener { prefs.edit().remove("fc:${e.path}").remove("fg:${e.path}").apply(); render() }
+            }, LinearLayout.LayoutParams(-1, 48.dp).apply { topMargin = 6.dp })
+        }
+        render()
+        d.setContentView(box)
+        d.setOnDismissListener { buildRows() }
+        d.show()
+        d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    private fun entryMenu(e: Entry) {
+        val m = mutableListOf<MenuEntry>()
+        m += MenuEntry("Select", R.drawable.ic_check) { selectMode = true; sel.add(e.path); refresh() }
+        m += MenuEntry("Copy", R.drawable.ic_copy) { clip = listOf(e.path); cut = false; refresh() }
+        m += MenuEntry("Move", R.drawable.ic_move) { clip = listOf(e.path); cut = true; refresh() }
+        m += MenuEntry("Rename", R.drawable.ic_edit) { ask("Rename", e.name) { n -> busy("Renaming…") { Fs.rename(e.path, n) } } }
+        if (!e.dir) m += MenuEntry("Share", R.drawable.ic_share) { share(e) }
+        if (e.dir) {
+            m += MenuEntry("Folder style", R.drawable.ic_palette) { folderStyle(e) }
+            m += MenuEntry(if (e.path in pins()) "Unpin" else "Pin to Favorites", R.drawable.ic_pin) { togglePin(e.path) }
+        }
+        m += MenuEntry("Properties", R.drawable.ic_info) { props(e) }
+        m += MenuEntry("Delete", R.drawable.ic_delete, true) { confirmDelete(listOf(e.path)) }
+        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, 0xF4), hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt())
     }
 }
