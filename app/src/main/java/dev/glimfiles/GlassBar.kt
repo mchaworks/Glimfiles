@@ -107,7 +107,7 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
         t?.let { it.animate().scaleX(1f).scaleY(1f).setDuration(Feel.spring.settleMs).setInterpolator(Feel.spring).start(); if (up) it.performClick() }
     }
 
-    fun pulse(ms: Long = 400) { enableDynamicBackground = true; removeCallbacks(idle); postDelayed(idle, ms) }
+    fun pulse(ms: Long = 400) { if (!enableDynamicBackground) enableDynamicBackground = true; removeCallbacks(idle); postDelayed(idle, ms) }
 }
 
 /** Thin rim light around a capsule (ColorOS 17 contour glow). Sits on top of the glass and ignores touches. */
@@ -129,13 +129,15 @@ class CheckDot(ctx: Context, private val accent: Int) : View(ctx) {
         else if (!v) { animate().cancel(); scaleX = 1f; scaleY = 1f }
     }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tick = Path()
+    private var tickW = -1f
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val r = w / 2 - 1.5f.dp
         if (on) {
             p.style = Paint.Style.FILL; p.color = accent; c.drawCircle(w / 2, w / 2, r, p)
             p.style = Paint.Style.STROKE; p.color = Color.WHITE; p.strokeWidth = 2.2f.dp; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
-            val path = Path().apply { moveTo(w * .30f, w * .52f); lineTo(w * .44f, w * .66f); lineTo(w * .71f, w * .36f) }
-            c.drawPath(path, p)
+            if (tickW != w) { tickW = w; tick.reset(); tick.moveTo(w * .30f, w * .52f); tick.lineTo(w * .44f, w * .66f); tick.lineTo(w * .71f, w * .36f) }
+            c.drawPath(tick, p)
         } else {
             p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f.dp; p.color = 0x66808080; c.drawCircle(w / 2, w / 2, r, p)
         }
@@ -153,6 +155,13 @@ class FileIcon(ctx: Context) : View(ctx) {
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.dp.toFloat(); color = 0x33808080 }
     private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     private val r = RectF()
+    private val clip = Path()
+    private val srcR = Rect()
+    private var shader: LinearGradient? = null; private var shaderKey = 0L
+    private var clipW = -1; private var clipH = -1
+
+    /** True while this view still shows [path]: lets background thumbnail jobs skip rows that were already recycled. */
+    fun isFor(path: String) = key == path
 
     fun folder(c: Int, g: String = "") { mode = Mode.FOLDER; color = c; glyph = g; key = ""; thumb = null; invalidate() }
     private var iconDr: Drawable? = null
@@ -187,7 +196,9 @@ class FileIcon(ctx: Context) : View(ctx) {
                 r.set(w * .04f, h * .14f, w * .46f, h * .40f); c.drawRoundRect(r, 5.dp.toFloat(), 5.dp.toFloat(), fill)
                 r.set(w * .04f, h * .22f, w * .96f, h * .84f); c.drawRoundRect(r, 7.dp.toFloat(), 7.dp.toFloat(), fill)
                 fill.color = color
-                fill.shader = LinearGradient(0f, h * .30f, 0f, h * .86f, lighten(color, .24f), color, Shader.TileMode.CLAMP)
+                val sk = (color.toLong() shl 32) xor h.toRawBits().toLong()
+                if (shader == null || shaderKey != sk) { shaderKey = sk; shader = LinearGradient(0f, h * .30f, 0f, h * .86f, lighten(color, .24f), color, Shader.TileMode.CLAMP) }
+                fill.shader = shader
                 r.set(w * .04f, h * .30f, w * .96f, h * .86f); c.drawRoundRect(r, 9.dp.toFloat(), 9.dp.toFloat(), fill)
                 fill.shader = null
                 if (glyph.isNotEmpty()) { txt.textSize = h * .36f; c.drawText(glyph, w / 2, h * .58f - (txt.ascent() + txt.descent()) / 2, txt) }
@@ -205,9 +216,9 @@ class FileIcon(ctx: Context) : View(ctx) {
                 if (t != null) {
                     r.set(w * .04f, h * .04f, w * .96f, h * .96f)
                     val side = minOf(t.width, t.height)
-                    val src = Rect((t.width - side) / 2, (t.height - side) / 2, (t.width + side) / 2, (t.height + side) / 2)
-                    c.save(); val p = Path().apply { addRoundRect(r, 8.dp.toFloat(), 8.dp.toFloat(), Path.Direction.CW) }
-                    c.clipPath(p); c.drawBitmap(t, src, r, null); c.restore()
+                    srcR.set((t.width - side) / 2, (t.height - side) / 2, (t.width + side) / 2, (t.height + side) / 2)
+                    if (clipW != width || clipH != height) { clipW = width; clipH = height; clip.reset(); clip.addRoundRect(r, 8.dp.toFloat(), 8.dp.toFloat(), Path.Direction.CW) }
+                    c.save(); c.clipPath(clip); c.drawBitmap(t, srcR, r, null); c.restore()
                     c.drawRoundRect(r, 8.dp.toFloat(), 8.dp.toFloat(), line)
                     return
                 }

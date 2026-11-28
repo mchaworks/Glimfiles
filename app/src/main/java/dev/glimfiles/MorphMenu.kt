@@ -18,8 +18,10 @@ import kotlin.math.min
 
 /**
  * Menu of a top button, in the window (not a popup) so it is real liquid glass like the button itself.
- * Motion = the teardrop liquid-morph model in [LiquidMorph]: the glass blob pours out of the button on a spring, a neck
- * joins them while it stretches, the button shrinks away, the rows blur in as the blob grows; closing rubber-bands back.
+ * Motion: ONE spring drives the four edges of the glass from the button's rectangle to the menu's rectangle, so the blob
+ * is always the button itself growing (it can never detach from it, no neck needed). The corner radius goes from a full
+ * circle to the card radius, the button's own icon rides the button's centre and fades out, and the rows blur in only once
+ * the glass is big enough to hold them. Closing runs the same spring back until the blob is exactly the button again.
  */
 class MorphMenu(
     private val ctx: Context, private val root: FrameLayout, private val src: () -> View?, private val tint: Int,
@@ -46,7 +48,10 @@ class MorphMenu(
         val animOn = Feel.animationsOn(ctx)
 
         val lay = Layer(ctx, tint).apply { isClickable = true }          // also catches taps outside the card
-        val card = GlassBar(ctx, src, tint)
+        val card = GlassBar(ctx, src, tint).apply {
+            blurAmount = 0.9f                                          // heavy blur: the storage card edge behind no longer reads as a line
+            glassTint = (tint and 0x00FFFFFF) or (0xF2 shl 24)
+        }
         val light = View(ctx).apply {
             background = GradientDrawable().apply { setColor(hl); cornerRadius = 20.dp.toFloat() }; alpha = 0f
         }
@@ -82,39 +87,41 @@ class MorphMenu(
             override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, min(rad, min(v.width, v.height) / 2f)) }
         }
         val icon = if (anchorIcon != 0) ImageView(ctx).apply { setImageResource(anchorIcon); setColorFilter(ink) } else null
-        if (icon != null) card.addView(icon, FrameLayout.LayoutParams(22.dp, 22.dp).apply {
-            leftMargin = (aw - 22.dp) / 2; topMargin = (ah - 22.dp) / 2
-        })
+        if (icon != null) card.addView(icon, FrameLayout.LayoutParams(22.dp, 22.dp))     // positioned per frame: it rides the button's centre
+        // button rect -> menu rect (root coordinates); the glass always spans a blend of the two
+        val bl = ax.toFloat(); val bt = ay.toFloat(); val br = (ax + aw).toFloat(); val bb = (ay + ah).toFloat()
+        val fl = cx.toFloat(); val ft = cy.toFloat(); val fr = (cx + cardW).toFloat(); val fb = (cy + cardH).toFloat()
 
-        var closing = false; var handed = false; var last = 0L; var pending: (() -> Unit)? = null
+        var closing = false; var handed = false; var last = 0L; var pending: (() -> Unit)? = null; var frames = 0
 
-        /** One frame of the morph for the spring's raw value. */
+        /** One frame of the morph for the spring's raw value (slightly <0 on the close undershoot, slightly >1 on the open overshoot). */
         fun render(raw: Float) {
-            val cl = raw.coerceIn(0f, 1f)
-            val pathT = LiquidMorph.backOut(cl)
-            val sizeT = if (raw >= 0f) LiquidMorph.sizeEase.getInterpolation(cl) else raw        // slightly negative on the close undershoot
-            val w = (aw + (cardW - aw) * sizeT).coerceAtLeast(aw * 0.7f)
-            val h = (ah + (cardH - ah) * sizeT).coerceAtLeast(ah * 0.7f)
-            val ccx = aCx + (fCx - aCx) * pathT; val ccy = aCy + (fCy - aCy) * pathT
-            val l = ccx - w / 2f; val t = ccy - h / 2f
-            rad = (ah / 2f + (radius - ah / 2f) * sizeT).coerceIn(0f, min(w, h) / 2f)
+            val g = raw.coerceIn(0f, 1f)
+            var l = bl + (fl - bl) * raw; var t = bt + (ft - bt) * raw
+            var r = br + (fr - br) * raw; var b = bb + (fb - bb) * raw
+            val w = (r - l).coerceAtLeast(aw * 0.8f); val h = (b - t).coerceAtLeast(ah * 0.8f)
+            val mx = (l + r) / 2f; val my = (t + b) / 2f
+            l = mx - w / 2f; t = my - h / 2f
+            rad = (ah / 2f + (radius - ah / 2f) * g).coerceIn(0f, min(w, h) / 2f)
             lp.leftMargin = l.toInt(); lp.topMargin = t.toInt(); lp.width = w.toInt(); lp.height = h.toInt()
             card.cornerRadius = rad
             card.layoutParams = lp; card.invalidateOutline()
-            val cs = 1f + (raw - cl) * 0.25f                                                      // squeeze / swell around the overshoot
-            card.scaleX = cs; card.scaleY = cs
 
-            // opening: the button shrinks into the blob; closing: it re-forms under the returning blob, a little smaller and fainter
-            val anchorScale = if (closing) 0.86f + 0.14f * (1f - cl / 0.4f).coerceIn(0f, 1f) else (1f - cl / LiquidMorph.ANCHOR_FADE).coerceIn(0f, 1f)
-            anchor.scaleX = anchorScale; anchor.scaleY = anchorScale
-            anchor.alpha = if (closing) (1f - cl / 0.4f).coerceIn(0f, 1f) else 1f
-            lay.showNeck = LiquidMorph.neck(lay.neck, aCx, aCy, ah / 2f * anchorScale, l, t, l + w, t + h, rad,
-                abs(pathT - sizeT) * LiquidMorph.NECK_GAIN, d)
-            lay.invalidate()
+            // the real button is covered by the blob (same glass, same icon): hide it after the first frame so nothing doubles up
+            anchor.scaleX = 1f; anchor.scaleY = 1f
+            anchor.alpha = if (!closing && frames < 2) 1f else 0f
+            lay.showNeck = false
 
-            icon?.alpha = (1f - sizeT * 4f).coerceIn(0f, 1f)
+            // the button's icon stays on the button's centre while the blob grows around it
+            icon?.let {
+                it.translationX = aCx - l - 11.dp; it.translationY = aCy - t - 11.dp
+                it.alpha = (1f - g * 3f).coerceIn(0f, 1f)
+            }
+            // rows are laid out for the full card; keep them glued to the edge the card grows away from, and show them only once there is room
+            val shift = if (right) w - cardW else 0f
+            col.translationX = shift; light.translationX = shift
             rows.forEachIndexed { i, v ->
-                val s = ((sizeT - 0.30f - i * 0.035f) / 0.45f).coerceIn(0f, 1f)
+                val s = ((g - 0.38f - i * 0.04f) / 0.5f).coerceIn(0f, 1f)
                 v.blurFx(1f - Feel.inEase.getInterpolation(s), BlurDir.UP, 1)
             }
         }
@@ -132,10 +139,9 @@ class MorphMenu(
         /** The blob has reached the button: the glass dissolves into it while the button springs the last bit back to size. */
         fun handoff() {
             lay.showNeck = false; layer = null; closer = {}
-            anchor.scaleX = 0.92f; anchor.scaleY = 0.92f; anchor.alpha = 1f
-            anchor.animate().scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+            anchor.scaleX = 1f; anchor.scaleY = 1f; anchor.alpha = 1f
             card.pulse(600)
-            card.animate().alpha(0f).setDuration(200).setInterpolator(Feel.outEase).withEndAction {
+            card.animate().alpha(0f).setDuration(120).setInterpolator(Feel.outEase).withEndAction {
                 root.removeView(lay); pending?.invoke()
             }.start()
         }
@@ -143,7 +149,8 @@ class MorphMenu(
             override fun doFrame(ns: Long) {
                 if (layer !== lay) return
                 if (last == 0L) last = ns
-                val dt = ((ns - last) / 1e9f).coerceIn(0f, 0.05f); last = ns
+                val dt = ((ns - last) / 1e9f).coerceIn(0f, 0.034f); last = ns
+                frames++
                 spring.step(dt)
                 if (closing && !handed && spring.x <= 0.03f) { handed = true; render(0f); handoff(); return }   // the real button takes over
                 render(spring.x)
@@ -185,7 +192,7 @@ class MorphMenu(
         }
 
         // ---- open ----
-        if (!animOn) { spring.x = 1f; render(1f); anchor.alpha = 0f; return }
+        if (!animOn) { spring.x = 1f; frames = 9; render(1f); anchor.alpha = 0f; return }
         render(0f)
         Choreographer.getInstance().postFrameCallback(frame)
     }

@@ -45,5 +45,5 @@ class TopFade(ctx: Context, private val src: () -> View?, tint: Int, private val
         c.restoreToCount(n)
     }
 
-    fun pulse(ms: Long = 400) { glass.enableDynamicBackground = true; removeCallbacks(idle); postDelayed(idle, ms) }
+    fun pulse(ms: Long = 400) { if (!glass.enableDynamicBackground) glass.enableDynamicBackground = true; removeCallbacks(idle); postDelayed(idle, ms) }
 }

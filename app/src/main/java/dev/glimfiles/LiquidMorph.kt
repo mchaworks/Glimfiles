@@ -19,10 +19,10 @@ import kotlin.math.min
  */
 object LiquidMorph {
     const val MASS = 1f
-    const val STIFFNESS = 80f           // omega0 ~ 9 rad/s: unhurried
-    const val DAMPING = 15f             // zeta ~ 0.84: a hair of overshoot, then it settles
-    const val CLOSE_STIFFNESS = 150f    // closing is quicker than opening
-    const val CLOSE_DAMPING = 22f       // zeta ~ 0.9
+    const val STIFFNESS = 170f          // omega0 ~ 13 rad/s: settles in ~0.35 s (was so front-loaded the blob was full size in ~100 ms)
+    const val DAMPING = 21f             // zeta ~ 0.8: a hair of overshoot, then it settles
+    const val CLOSE_STIFFNESS = 240f    // closing is quicker than opening
+    const val CLOSE_DAMPING = 28f       // zeta ~ 0.9
     const val CLOSE_VELOCITY_HINT = -0.8f
     const val ANCHOR_FADE = 0.4f        // anchor is gone once raw reaches this
     const val BACK_AMPLITUDE = 1.15f    // mild pull (original 2.5)

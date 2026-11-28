@@ -76,11 +76,15 @@ object Archive {
         return only.any { o -> val b = o.replace('\\', '/').trimEnd('/'); n == o || n.trimEnd('/') == b || n.startsWith("$b/") }
     }
 
+    /** One 64 KB buffer per thread, reused for every entry: archives with thousands of files no longer allocate (and GC) a buffer each. */
+    private val buffer: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(65536) }
+
     private fun write(out: File, input: (ByteArray) -> Int) {
         out.parentFile?.mkdirs()
-        FileOutputStream(out).use { o -> val b = ByteArray(65536); while (true) { val n = input(b); if (n < 0) break; o.write(b, 0, n) } }
+        val b = buffer.get()!!
+        FileOutputStream(out).use { o -> while (true) { val n = input(b); if (n < 0) break; o.write(b, 0, n) } }
     }
-    private fun drain(input: (ByteArray) -> Int) { val b = ByteArray(65536); while (input(b) >= 0) { } }
+    private fun drain(input: (ByteArray) -> Int) { val b = buffer.get()!!; while (input(b) >= 0) { } }
 
     private fun mapPw(e: IOException, pw: String?): IOException {
         if (e is NeedPassword) return e
@@ -230,7 +234,7 @@ object Archive {
         var done = 0L; var last = -1
         fun add(n: Int) { done += n; val p = (done * 100 / total).toInt().coerceAtMost(100); if (p != last) { last = p; cb(p) } }
     }
-    private fun copy(i: InputStream, o: OutputStream, p: Prog) { val b = ByteArray(65536); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); p.add(n) } }
+    private fun copy(i: InputStream, o: OutputStream, p: Prog) { val b = buffer.get()!!; while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); p.add(n) } }
 
     private fun files(paths: List<String>) = paths.flatMap { p ->
         val f = File(p); f.walkTopDown().map { it to it.relativeTo(f.parentFile ?: f).path.replace(File.separatorChar, '/') }.toList()
@@ -254,7 +258,7 @@ object Archive {
                     z.setContentMethods(listOf(if (level == 0) SevenZMethodConfiguration(SevenZMethod.COPY) else SevenZMethodConfiguration(SevenZMethod.LZMA2, level)))
                     for ((f, rel) in fs) {
                         z.putArchiveEntry(z.createArchiveEntry(f, rel))
-                        if (f.isFile) f.inputStream().use { i -> val b = ByteArray(65536); while (true) { val n = i.read(b); if (n < 0) break; z.write(b, 0, n); p.add(n) } }
+                        if (f.isFile) f.inputStream().use { i -> val b = buffer.get()!!; while (true) { val n = i.read(b); if (n < 0) break; z.write(b, 0, n); p.add(n) } }
                         z.closeArchiveEntry()
                     }
                 }

@@ -1,5 +1,7 @@
 <resources>
     <style name="Theme.Glimfiles" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
         <item name="android:fontFamily">@font/google_sans_rounded</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

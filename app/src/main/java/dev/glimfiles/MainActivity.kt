@@ -54,7 +54,11 @@ private class Row(val kind: Int, val text: String = "", val sub: String = "", va
 class MainActivity : AppCompatActivity() {
     private val ex = Executors.newSingleThreadExecutor()
     private val thumbEx = Executors.newFixedThreadPool(2)
-    private val thumbs = LruCache<String, Bitmap>(150)
+    private val thumbs = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 16).toInt().coerceIn(4 shl 20, 48 shl 20)) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val searchRun = Runnable { buildRows() }       // search is debounced: one rebuild after the typing pauses
+    private var homeBusy = false
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var prefs: SharedPreferences
 
@@ -107,18 +111,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bottomFade: TopFade
 
     // ---- tokens (same roles as Glimkey's SettingsUi) ----
-    private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private val night by lazy { resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
     private fun mc(attr: Int, fb: Int) = MaterialColors.getColor(this, attr, fb)
-    private val pageBg get() = if (night) ColorUtils.blendARGB(mc(MR.attr.colorSurface, 0xFF141218.toInt()), Color.BLACK, 0.45f) else mc(MR.attr.colorSurfaceContainer, 0xFFF2F2F7.toInt())
-    private val surface get() = if (night) mc(MR.attr.colorSurfaceContainerHigh, 0xFF2B2B2B.toInt()) else mc(MR.attr.colorSurfaceContainerLowest, Color.WHITE)
-    private val onSurface get() = mc(MR.attr.colorOnSurface, Color.WHITE)
-    private val onSurfaceVar get() = mc(MR.attr.colorOnSurfaceVariant, Color.GRAY)
-    private val selectedBg get() = mc(MR.attr.colorSecondaryContainer, 0xFFD0E4FF.toInt())
-    private val primary get() = mc(MR.attr.colorPrimary, 0xFF3B82F6.toInt())
-    private val errorC get() = mc(MR.attr.colorError, Color.RED)
-    private val hair get() = (onSurface and 0x00FFFFFF) or (0x1A shl 24)
-    private val medium: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD
-    private val bold: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD
+    private val pageBg by lazy { if (night) ColorUtils.blendARGB(mc(MR.attr.colorSurface, 0xFF141218.toInt()), Color.BLACK, 0.45f) else mc(MR.attr.colorSurfaceContainer, 0xFFF2F2F7.toInt()) }
+    private val surface by lazy { if (night) mc(MR.attr.colorSurfaceContainerHigh, 0xFF2B2B2B.toInt()) else mc(MR.attr.colorSurfaceContainerLowest, Color.WHITE) }
+    private val onSurface by lazy { mc(MR.attr.colorOnSurface, Color.WHITE) }
+    private val onSurfaceVar by lazy { mc(MR.attr.colorOnSurfaceVariant, Color.GRAY) }
+    private val selectedBg by lazy { mc(MR.attr.colorSecondaryContainer, 0xFFD0E4FF.toInt()) }
+    private val primary by lazy { mc(MR.attr.colorPrimary, 0xFF3B82F6.toInt()) }
+    private val errorC by lazy { mc(MR.attr.colorError, Color.RED) }
+    private val hair by lazy { (onSurface and 0x00FFFFFF) or (0x1A shl 24) }
+    private val medium: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD }
+    private val bold: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD }
+    private val dfShort by lazy { DateFormat.getDateInstance(DateFormat.SHORT) }
+    private val dfMedium by lazy { DateFormat.getDateInstance(DateFormat.MEDIUM) }
+    private val dateTmp = Date()
+    private fun fmtDate(t: Long, short: Boolean): String { dateTmp.time = t; return (if (short) dfShort else dfMedium).format(dateTmp) }
+    /** Corner sets of the grouped-card rows, shared by every row (first / middle / last / single). */
+    private val radii by lazy {
+        val t = 22.dp.toFloat()
+        arrayOf(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), floatArrayOf(t, t, t, t, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, t, t, t, t), floatArrayOf(t, t, t, t, t, t, t, t))
+    }
     private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
     private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0xD4 else 0xE0)
     private val int get() = Environment.getExternalStorageDirectory().path
@@ -131,6 +144,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // HyperOS / MIUI / ColorOS paint their own white scrim under the gesture bar unless the app opts out explicitly
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) { window.isNavigationBarContrastEnforced = false; window.isStatusBarContrastEnforced = false }
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pageBg))      // whatever shows behind the bars is the page colour, never white
         prefs = getSharedPreferences("glimfiles", MODE_PRIVATE)
         Fs.root = prefs.getBoolean("root", false)
         hidden = prefs.getBoolean("hidden", false)
@@ -151,7 +169,11 @@ class MainActivity : AppCompatActivity() {
             }
         })
         load("")
+        // root-file copies made for viewers (see Fs.readable) used to pile up in the cache forever
+        ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.delete() } } catch (_: Throwable) {} }
     }
+
+    override fun onDestroy() { ui.removeCallbacks(searchRun); thumbEx.shutdownNow(); super.onDestroy() }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lastX = ev.rawX; lastY = ev.rawY }
@@ -218,7 +240,7 @@ class MainActivity : AppCompatActivity() {
             hint = "Search in this folder"; textSize = 16f; setSingleLine(); visibility = View.GONE
             background = round(surface, 26); setPadding(20.dp, 0, 20.dp, 0); setTextColor(onSurface); setHintTextColor(onSurfaceVar)
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty(); buildRows() }
+                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty(); ui.removeCallbacks(searchRun); ui.postDelayed(searchRun, 120) }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
@@ -231,6 +253,8 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter
             itemAnimator = DefaultItemAnimator().apply { supportsChangeAnimations = false; addDuration = 260; removeDuration = 170; moveDuration = 260 }
             clipToPadding = false; setPadding(0, 0, 0, 150.dp)
+            setHasFixedSize(true)
+            recycledViewPool.setMaxRecycledViews(1, 24); recycledViewPool.setMaxRecycledViews(4, 24)
         }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
@@ -452,9 +476,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Category counts and the Recents strip come from MediaStore off the main thread; the home page fills in when they land. */
     private fun loadHome() {
+        if (homeBusy) return                         // onCreate + onResume + load("") used to queue three identical MediaStore sweeps
+        homeBusy = true
         ex.execute {
             val c = try { Cat.defs.associate { it.id to Cat.count(this, it.id) } } catch (_: Throwable) { emptyMap() }
-            ui.post { if (cwd == "" && c != catCounts) { catCounts = c; buildRows() } }
+            ui.post { homeBusy = false; if (cwd == "" && c != catCounts) { catCounts = c; buildRows() } }
         }
     }
 
@@ -609,7 +635,7 @@ class MainActivity : AppCompatActivity() {
         thumbs.get(e.path)?.let { icon.setThumb(e.path, it); return }
         thumbEx.execute {
             try {
-                if (!File(e.path).canRead()) return@execute
+                if (!icon.isFor(e.path) || !File(e.path).canRead()) return@execute      // row already recycled while queued: skip the decode
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(e.path, o)
                 var s = 1; while (o.outWidth / (s * 2) >= 160 && o.outHeight / (s * 2) >= 160) s *= 2
@@ -655,10 +681,10 @@ class MainActivity : AppCompatActivity() {
         fun bind(pos: Int, r: Row) {
             val first = pos == 0 || rows[pos - 1].kind != 1
             val last = pos == rows.lastIndex || rows[pos + 1].kind != 1
-            val t = if (first) 22.dp.toFloat() else 0f; val b = if (last) 22.dp.toFloat() else 0f
             val e = r.e
             val checked = e != null && e.path in sel
-            background = GradientDrawable().apply { setColor(if (checked) selectedBg else surface); cornerRadii = floatArrayOf(t, t, t, t, b, b, b, b) }
+            val bg = (background as? GradientDrawable) ?: GradientDrawable().also { background = it }
+            bg.setColor(if (checked) selectedBg else surface); bg.cornerRadii = radii[(if (first) 1 else 0) + (if (last) 2 else 0)]
             val same = dot.tag == e?.path; dot.tag = e?.path
             dot.set(checked, same)
             isEntry = e != null
@@ -667,7 +693,7 @@ class MainActivity : AppCompatActivity() {
             if (e != null) {
                 name.text = e.name
                 if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
-                val date = DateFormat.getDateInstance(if (cols) DateFormat.SHORT else DateFormat.MEDIUM).format(Date(e.mtime))
+                val date = fmtDate(e.mtime, cols)
                 meta.visibility = View.VISIBLE
                 meta.text = (if (e.dir || cols) "" else size(e.size) + "  ·  ") + date + (if (virtual) "  ·  ${File(e.path).parentFile?.name.orEmpty()}" else "") + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
                 value.visibility = if (cols && !e.dir) View.VISIBLE else View.GONE; value.text = if (cols && !e.dir) size(e.size) else ""
@@ -717,7 +743,7 @@ class MainActivity : AppCompatActivity() {
             dot.visibility = if (selectMode) View.VISIBLE else View.GONE; dot.set(checked, same)
             name.text = e.name
             if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
-            meta.text = if (e.dir) DateFormat.getDateInstance(DateFormat.SHORT).format(Date(e.mtime)) else size(e.size)
+            meta.text = if (e.dir) fmtDate(e.mtime, true) else size(e.size)
             setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
             setOnLongClickListener { v -> if (selectMode) toggle(e) else entryMenu(e, v); true }
         }
