@@ -662,7 +662,7 @@ class MainActivity : AppCompatActivity() {
                 value.visibility = if (cols && !e.dir) View.VISIBLE else View.GONE; value.text = if (cols && !e.dir) size(e.size) else ""
                 chev.visibility = View.GONE
                 setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
-                setOnLongClickListener { if (selectMode) toggle(e) else entryMenu(e); true }
+                setOnLongClickListener { v -> if (selectMode) toggle(e) else entryMenu(e, v); true }
             } else {
                 name.text = r.text; meta.text = r.sub; meta.visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE
                 if (r.icon != 0) icon.tile(r.color, "", r.icon) else if (r.tile.isEmpty()) icon.folder(r.color, r.glyph) else icon.tile(r.color, r.tile)
@@ -708,7 +708,7 @@ class MainActivity : AppCompatActivity() {
             if (e.dir) icon.folder(folderColor(e.path), folderGlyph(e.path)) else { icon.file(e, night); thumb(icon, e) }
             meta.text = if (e.dir) DateFormat.getDateInstance(DateFormat.SHORT).format(Date(e.mtime)) else size(e.size)
             setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
-            setOnLongClickListener { if (selectMode) toggle(e) else entryMenu(e); true }
+            setOnLongClickListener { v -> if (selectMode) toggle(e) else entryMenu(e, v); true }
         }
     }
 
@@ -775,11 +775,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- actions ----
     private fun open(e: Entry) {
-        if (Archive.isArchive(e.name) && !e.name.endsWith(".apk")) {
-            val here = hereDir(e.path)
-            choose(e.name, listOf("Extract here" to { extract(e, File(here)) },
-                "Extract to \"${File(e.name).nameWithoutExtension}\"" to { extract(e, File(here, File(e.name).nameWithoutExtension)) }, "Open with…" to { view(e) }))
-        } else view(e)
+        if (Archive.isArchive(e.name) && !e.name.endsWith(".apk")) archiveMenu(e) else view(e)
     }
 
     private fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
@@ -795,7 +791,120 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime(f)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), e.name))
     }
 
-    private fun extract(e: Entry, dest: File) = busy("Extracting…") { Archive.extract(Fs.readable(e.path, cacheDir), dest) }
+    // ---- archives (ZArchiver-style) ----
+    private fun archiveMenu(e: Entry) {
+        val here = hereDir(e.path); val base = Archive.baseName(e.name)
+        choose(e.name, listOf(
+            "Open archive" to { browseArchive(e) },
+            "Extract here" to { extractFlow(e, File(here), null) },
+            "Extract to \"$base\"" to { extractFlow(e, File(Fs.uniq(here, base)), null) },
+            "Extract to…" to { askPath("Extract to", File(here, base).path) { p -> extractFlow(e, File(p), null) } },
+            "Test archive" to { extractFlow(e, File(cacheDir, "test"), null, test = true) },
+            "Open with…" to { view(e) }))
+    }
+
+    /** Extract (all or [only] some entries) or test, with live percent in the capsule, and a password prompt when needed. */
+    private fun extractFlow(e: Entry, dest: File, only: Set<String>?, pw: String? = null, test: Boolean = false) {
+        val label = if (test) "Testing…" else "Extracting…"
+        island.show(label)
+        ex.execute {
+            var last = -1
+            val err: Throwable? = try {
+                Archive.extract(Fs.readable(e.path, cacheDir), dest, pw, only, test) { pct ->
+                    if (pct != last) { last = pct; ui.post { island.update("$label $pct%") } }
+                }
+                null
+            } catch (t: Throwable) { t }
+            ui.post {
+                when {
+                    err == null -> island.finish(if (test) "Archive is OK" else "Done")
+                    err is NeedPassword -> { island.hideNow(); dest.delete(); askPassword(e.name, err.wrong) { p -> extractFlow(e, dest, only, p, test) } }
+                    else -> { island.hideNow(); toast(err.message ?: "Error") }
+                }
+                if (cwd != "") load(cwd) else buildRows()
+            }
+        }
+    }
+
+    private fun browseArchive(e: Entry, pw: String? = null) {
+        island.show("Reading…")
+        ex.execute {
+            val res = try { Result.success(Archive.list(Fs.readable(e.path, cacheDir), pw)) } catch (t: Throwable) { Result.failure(t) }
+            ui.post {
+                island.hideNow()
+                res.onSuccess { showArchive(e, it, pw) }.onFailure { t ->
+                    if (t is NeedPassword) askPassword(e.name, t.wrong) { p -> browseArchive(e, p) } else toast(t.message ?: "Error")
+                }
+            }
+        }
+    }
+
+    private fun showArchive(e: Entry, list: List<AEntry>, pw: String?) {
+        val shown = list.take(3000)
+        val labels = shown.map { (if (it.dir) "\uD83D\uDCC1 " else "") + it.name + (if (!it.dir && it.size >= 0) "  ·  " + size(it.size) else "") }.toTypedArray()
+        val checked = BooleanArray(shown.size)
+        val dest = File(hereDir(e.path), Archive.baseName(e.name))
+        MaterialAlertDialogBuilder(this)
+            .setTitle(e.name + "  ·  " + list.size + (if (list.size > shown.size) " (first ${shown.size} shown)" else ""))
+            .setMultiChoiceItems(labels, checked) { _, i, c -> checked[i] = c }
+            .setPositiveButton("Extract selected") { _, _ ->
+                val only = shown.indices.filter { checked[it] }.map { shown[it].name }.toSet()
+                if (only.isEmpty()) toast("Select items first") else extractFlow(e, dest, only, pw)
+            }
+            .setNeutralButton("Extract all") { _, _ -> extractFlow(e, dest, null, pw) }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun askPassword(title: String, wrong: Boolean, ok: (String) -> Unit) {
+        val et = EditText(this).apply { hint = "Password"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
+        MaterialAlertDialogBuilder(this).setTitle(if (wrong) "Wrong password" else "Password required").setMessage(title).setView(box)
+            .setPositiveButton("OK") { _, _ -> ok(et.text.toString()) }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun askPath(t: String, init: String, ok: (String) -> Unit) {
+        val et = EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) }
+        val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
+        MaterialAlertDialogBuilder(this).setTitle(t).setView(box).setPositiveButton("OK") { _, _ ->
+            val s = et.text.toString().trim(); if (s.startsWith("/")) ok(s) else toast("Enter a full path")
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** Compress dialog: name, format, level and (zip) password, with progress in the capsule. */
+    private fun compressDialog() {
+        val items = sel.toList(); val dir = hereDir(items[0]); val base = File(items[0]).nameWithoutExtension
+        val fmts = Format.values()
+        val levels = listOf("Store" to 0, "Fast" to 1, "Normal" to 5, "Maximum" to 7, "Ultra" to 9)
+        fun spinner(names: List<String>, sel0: Int) = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, names); setSelection(sel0)
+        }
+        fun label(t: String) = TextView(this).apply { text = t; textSize = 12.5f; setTextColor(onSurfaceVar); setPadding(4.dp, 12.dp, 0, 0) }
+        val name = EditText(this).apply { setText(base); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(base.length) }
+        val fmt = spinner(fmts.map { it.label }, 0)
+        val lvl = spinner(levels.map { it.first }, 2)
+        val pw = EditText(this).apply { hint = "Password (optional)"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val pwLabel = label("Encryption: AES-256, zip only")
+        fmt.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
+                val on = fmts[i].password; pw.visibility = if (on) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(24.dp, 8.dp, 24.dp, 0)
+            addView(name); addView(label("Format")); addView(fmt); addView(label("Compression")); addView(lvl); addView(pwLabel); addView(pw)
+        }
+        MaterialAlertDialogBuilder(this).setTitle("Compress ${items.size} item${if (items.size == 1) "" else "s"}").setView(box)
+            .setPositiveButton("Compress") { _, _ ->
+                val n = name.text.toString().trim()
+                if (n.isEmpty() || n.contains('/')) { toast("Invalid name"); return@setPositiveButton }
+                val f = fmts[fmt.selectedItemPosition]; val level = levels[lvl.selectedItemPosition].second
+                val pass = if (f.password) pw.text.toString().ifEmpty { null } else null
+                val out = File(Fs.uniq(dir, n + f.ext))
+                endSelect()
+                busyP("Compressing…") { prog -> Archive.compress(items, out, f, level, pass, prog) }
+            }.setNegativeButton("Cancel", null).show()
+    }
 
     private fun paste() {
         val items = clip; val move = cut; val dir = cwd
@@ -807,24 +916,25 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Delete") { _, _ -> selectMode = false; sel.clear(); busy("Deleting…") { items.forEach { Fs.delete(it) } } }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun zipDialog() {
-        val items = sel.toList(); val dir = hereDir(items[0]); val base = File(items[0]).nameWithoutExtension
-        choose("Compress", listOf(
-            "Zip" to { ask("Archive name", base) { n -> endSelect(); busy("Compressing…") { Archive.zip(items, File(Fs.uniq(dir, "$n.zip"))) } } },
-            "7z" to { ask("Archive name", base) { n -> endSelect(); busy("Compressing…") { Archive.sevenZ(items, File(Fs.uniq(dir, "$n.7z"))) } } }))
-    }
-
     private fun moreMenu() {
         val one = sel.singleOrNull()?.let { p -> all.firstOrNull { it.path == p } }
         val m = mutableListOf<Pair<String, () -> Unit>>()
-        m += "Compress…" to { zipDialog() }
+        m += "Compress…" to { compressDialog() }
         m += "Select all" to { sel.addAll(rows.mapNotNull { it.e?.path }); refresh() }
         if (one != null) {
             m += "Rename" to { ask("Rename", one.name) { n -> endSelect(); busy("Renaming…") { Fs.rename(one.path, n) } } }
             m += "Properties" to { props(one) }
             if (!one.dir) m += "Share" to { share(one) }
             if (Fs.root) m += "Permissions (chmod)" to { ask("Octal mode, e.g. 644", "644") { n -> endSelect(); busy("Applying…") { Fs.chmod(one.path, n) } } }
-            if (!one.dir && Archive.isArchive(one.name)) m += "Extract here" to { extract(one, File(hereDir(one.path))) }
+        }
+        val arcs = sel.mapNotNull { p -> all.firstOrNull { it.path == p } }.filter { Archive.isArchive(it.name) }
+        if (arcs.isNotEmpty() && arcs.size == sel.size) {
+            m += "Extract here" to { endSelect(); arcs.forEach { extractFlow(it, File(hereDir(it.path)), null) } }
+            m += "Extract to folders" to { endSelect(); arcs.forEach { extractFlow(it, File(Fs.uniq(hereDir(it.path), Archive.baseName(it.name))), null) } }
+            if (one != null) {
+                m += "Open archive" to { endSelect(); browseArchive(one) }
+                m += "Test archive" to { endSelect(); extractFlow(one, File(cacheDir, "test"), null, test = true) }
+            }
         }
         choose("Actions", m)
     }
@@ -915,6 +1025,19 @@ class MainActivity : AppCompatActivity() {
         try { val r = job(); ui.post { done(r) } } catch (e: Exception) { ui.post { toast(e.message ?: "Error") } }
     }
 
+    /** Like [busy], but the job reports percent, shown live in the capsule. */
+    private fun busyP(msg: String, job: ((Int) -> Unit) -> Unit) {
+        island.show(msg)
+        ex.execute {
+            var last = -1
+            val err = try { job { pct -> if (pct != last) { last = pct; ui.post { island.update("$msg $pct%") } } }; null } catch (e: Exception) { e.message ?: "Error" }
+            ui.post {
+                if (err == null) island.finish("Done") else { island.hideNow(); toast(err) }
+                if (cwd != "") load(cwd) else buildRows()
+            }
+        }
+    }
+
     /** Runs [job] off the main thread while a floating capsule at the top shows progress, then reloads the folder. */
     private fun busy(msg: String, job: () -> Unit) {
         island.show(msg)
@@ -982,7 +1105,63 @@ class MainActivity : AppCompatActivity() {
         d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
     }
 
-    private fun entryMenu(e: Entry) {
+    /**
+     * Focus for the context menu: everything behind goes soft and slightly dim, the pressed row lifts out of it sharp.
+     * Returns the function that puts it all back. (The pressed row also never gets its ACTION_UP once the popup opens,
+     * so its press-squish used to stay stuck: reset here.)
+     */
+    private fun focusOn(row: View?): () -> Unit {
+        val host = rootView.parent as? FrameLayout ?: return {}
+        val animate = Feel.animationsOn(this)
+        row?.let { it.animate().cancel(); it.scaleX = 1f; it.scaleY = 1f }
+        val dim = View(this).apply { setBackgroundColor(Color.BLACK); alpha = 0f }
+        host.addView(dim, FrameLayout.LayoutParams(-1, -1))
+        var ghost: ImageView? = null
+        if (row != null && row.width > 0 && row.height > 0) {
+            val bmp = Bitmap.createBitmap(row.width, row.height, Bitmap.Config.ARGB_8888)
+            row.draw(android.graphics.Canvas(bmp))
+            val a = IntArray(2); val h = IntArray(2)
+            row.getLocationInWindow(a); host.getLocationInWindow(h)
+            ghost = ImageView(this).apply {
+                setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_XY
+                background = GradientDrawable().apply { setColor(surface); cornerRadius = 18.dp.toFloat() }
+                clipToOutline = true; elevation = 16.dp.toFloat()
+            }
+            host.addView(ghost, FrameLayout.LayoutParams(row.width, row.height).apply { leftMargin = a[0] - h[0]; topMargin = a[1] - h[1] })
+        }
+        fun set(k: Float) {
+            dim.alpha = 0.16f * k
+            if (Build.VERSION.SDK_INT >= 31) {
+                val r = 14.dp * k
+                rootView.setRenderEffect(if (r > 0.5f) android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP) else null)
+            }
+            ghost?.let { it.scaleX = 1f + 0.03f * k; it.scaleY = 1f + 0.03f * k }
+        }
+        var va: ValueAnimator? = null
+        fun run(from: Float, to: Float, ms: Long, end: () -> Unit) {
+            va?.cancel()
+            if (!animate) { set(to); end(); return }
+            va = ValueAnimator.ofFloat(from, to).apply {
+                duration = ms; interpolator = Feel.outEase
+                addUpdateListener { set(it.animatedValue as Float) }
+                addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(an: android.animation.Animator) { end() } })
+                start()
+            }
+        }
+        run(0f, 1f, 260) {}
+        var undone = false
+        return {
+            if (!undone) {
+                undone = true
+                run(1f, 0f, 200) {
+                    rootView.setRenderEffect(null)
+                    host.removeView(dim); ghost?.let { host.removeView(it) }
+                }
+            }
+        }
+    }
+
+    private fun entryMenu(e: Entry, row: View? = null) {
         val m = mutableListOf<MenuEntry>()
         m += MenuEntry("Select", R.drawable.ic_check) { selectMode = true; sel.add(e.path); refresh() }
         m += MenuEntry("Copy", R.drawable.ic_copy) { clip = listOf(e.path); cut = false; refresh() }
@@ -995,6 +1174,7 @@ class MainActivity : AppCompatActivity() {
         }
         m += MenuEntry("Properties", R.drawable.ic_info) { props(e) }
         m += MenuEntry("Delete", R.drawable.ic_delete, true) { confirmDelete(listOf(e.path)) }
-        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, 0xF4), hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt())
+        val unfocus = focusOn(row)
+        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, 0xF4), hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
     }
 }

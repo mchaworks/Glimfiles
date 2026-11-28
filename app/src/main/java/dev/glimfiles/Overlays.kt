@@ -19,7 +19,7 @@ class GlassMenu(
     private val ctx: Context, private val items: List<MenuEntry>,
     private val fill: Int, private val rim: Int, private val ink: Int, private val danger: Int, private val hl: Int, private val face: Typeface
 ) {
-    fun show(parent: View, rawX: Int, rawY: Int) {
+    fun show(parent: View, rawX: Int, rawY: Int, onDismiss: (() -> Unit)? = null) {
         val dm = ctx.resources.displayMetrics
         val rowH = 48.dp; val pad = 6.dp; val shadow = 14.dp
         val cardW = 236.dp; val cardH = items.size * rowH + pad * 2
@@ -48,7 +48,7 @@ class GlassMenu(
             clipChildren = false; clipToPadding = false; setPadding(shadow, shadow, shadow, shadow)
             addView(card, FrameLayout.LayoutParams(cardW, cardH))
         }
-        val pw = PopupWindow(wrap, totalW, totalH, true).apply { setBackgroundDrawable(ColorDrawable(0)); isOutsideTouchable = true }
+        val pw = PopupWindow(wrap, totalW, totalH, true).apply { setBackgroundDrawable(ColorDrawable(0)); isOutsideTouchable = true; setOnDismissListener { onDismiss?.invoke() } }
 
         var cur = -1
         fun point(i: Int) {
@@ -109,6 +109,7 @@ class Island(ctx: Context, fill: Int, rim: Int, ink: Int, face: Typeface) : Line
         visibility = View.VISIBLE; translationY = -70.dp.toFloat(); scaleX = .7f; scaleY = .7f; alpha = 0f
         animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
     }
+    fun update(msg: String) { label.text = msg }
     fun finish(msg: String) { spin.visibility = View.GONE; label.text = msg; removeCallbacks(hideRun); postDelayed(hideRun, 700) }
     fun hideNow() { removeCallbacks(hideRun); hideRun.run() }
 }
