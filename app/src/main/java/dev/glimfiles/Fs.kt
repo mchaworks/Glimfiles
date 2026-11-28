@@ -1,0 +1,95 @@
+package dev.glimfiles
+
+import java.io.File
+import java.io.IOException
+
+data class Entry(val path: String, val name: String, val dir: Boolean, val size: Long, val mtime: Long, val perm: String)
+
+/** Runs a command, as root through `su` when [root] is true. */
+object Sh {
+    fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+    fun run(cmd: String, root: Boolean): Pair<Int, String> {
+        val p = ProcessBuilder(if (root) listOf("su", "-c", cmd) else listOf("sh", "-c", cmd)).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        return p.waitFor() to out
+    }
+    fun hasRoot() = try { run("id", true).second.contains("uid=0") } catch (_: Exception) { false }
+}
+
+/** File operations: plain Java where the app is allowed to, `su` where it is not (and Root is switched on). */
+object Fs {
+    @Volatile var root = false
+    private fun ok(r: Pair<Int, String>) { if (r.first != 0) throw IOException(r.second.trim().take(200).ifEmpty { "Operation failed" }) }
+    private fun parentWritable(p: String) = File(p).parentFile?.canWrite() == true
+
+    fun list(path: String): List<Entry> {
+        val ls = File(path).listFiles()
+        if (ls != null) return ls.map { Entry(it.path, it.name, it.isDirectory, if (it.isDirectory) 0 else it.length(), it.lastModified(), "") }
+        if (!root) throw IOException("Can't open this folder. Turn on Root to browse protected folders.")
+        val (c, o) = Sh.run("find ${Sh.q(path)} -maxdepth 1 -mindepth 1 -exec stat -L -c '%F|%s|%Y|%A|%n' {} +", true)
+        if (c != 0 && o.isBlank()) throw IOException("Root denied or folder unreadable")
+        return o.lines().mapNotNull { l ->
+            val a = l.split("|", limit = 5)
+            if (a.size < 5) null else Entry(a[4], File(a[4]).name, a[0].startsWith("directory"), if (a[0].startsWith("directory")) 0 else a[1].toLongOrNull() ?: 0, (a[2].toLongOrNull() ?: 0) * 1000, a[3])
+        }
+    }
+
+    fun exists(p: String) = File(p).exists() || (root && Sh.run("test -e ${Sh.q(p)}", true).first == 0)
+
+    fun uniq(dir: String, name: String): String {
+        val f = File(dir, name)
+        if (!exists(f.path)) return f.path
+        val ext = f.extension.let { if (it.isEmpty()) "" else ".$it" }
+        var i = 1
+        while (exists(File(dir, "${f.nameWithoutExtension} ($i)$ext").path)) i++
+        return File(dir, "${f.nameWithoutExtension} ($i)$ext").path
+    }
+
+    fun copy(src: String, dstDir: String) {
+        val dst = uniq(dstDir, File(src).name)
+        if (root && (!File(src).canRead() || !File(dstDir).canWrite())) ok(Sh.run("cp -a ${Sh.q(src)} ${Sh.q(dst)}", true))
+        else File(src).copyRecursively(File(dst))
+    }
+
+    fun move(src: String, dstDir: String) {
+        if (File(src).parent == dstDir) return
+        val dst = uniq(dstDir, File(src).name)
+        if (root && (!parentWritable(src) || !File(dstDir).canWrite())) { ok(Sh.run("mv ${Sh.q(src)} ${Sh.q(dst)}", true)); return }
+        if (!File(src).renameTo(File(dst))) { File(src).copyRecursively(File(dst)); File(src).deleteRecursively() }
+    }
+
+    fun delete(p: String) {
+        if (!(parentWritable(p) && File(p).deleteRecursively())) {
+            if (root) ok(Sh.run("rm -rf ${Sh.q(p)}", true)) else throw IOException("Can't delete ${File(p).name}")
+        }
+    }
+
+    fun mkdir(p: String) { if (!File(p).mkdirs()) { if (root) ok(Sh.run("mkdir -p ${Sh.q(p)}", true)) else throw IOException("Can't create folder") } }
+
+    fun touch(p: String) {
+        val done = try { File(p).createNewFile() } catch (_: IOException) { false }
+        if (!done) { if (root) ok(Sh.run("touch ${Sh.q(p)}", true)) else throw IOException("Can't create file") }
+    }
+
+    fun rename(p: String, newName: String) {
+        val dst = File(File(p).parentFile, newName)
+        if (dst.exists()) throw IOException("\"$newName\" already exists")
+        if (!File(p).renameTo(dst)) { if (root) ok(Sh.run("mv ${Sh.q(p)} ${Sh.q(dst.path)}", true)) else throw IOException("Can't rename") }
+    }
+
+    fun chmod(p: String, mode: String) {
+        if (!Regex("[0-7]{3,4}").matches(mode)) throw IOException("Use an octal mode like 644 or 755")
+        ok(Sh.run("chmod $mode ${Sh.q(p)}", root))
+    }
+
+    fun size(p: String): Long = File(p).let { f -> if (f.isFile) f.length() else f.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+
+    /** A readable local copy for viewers: root-only files are copied to [cache] first. */
+    fun readable(p: String, cache: File): File {
+        if (File(p).canRead()) return File(p)
+        if (!root) throw IOException("No permission to read this file")
+        val out = File(cache, "open_" + File(p).name)
+        ok(Sh.run("cp ${Sh.q(p)} ${Sh.q(out.path)} && chmod 666 ${Sh.q(out.path)}", true))
+        return out
+    }
+}

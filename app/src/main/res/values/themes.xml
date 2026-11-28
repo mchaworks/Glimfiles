@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Glimfiles" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+        <item name="android:fontFamily">@font/google_sans_rounded</item>
+    </style>
+</resources>
