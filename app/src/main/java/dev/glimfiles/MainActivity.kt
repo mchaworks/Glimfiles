@@ -3,6 +3,8 @@ package dev.glimfiles
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -11,10 +13,13 @@ import android.os.*
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
@@ -23,8 +28,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.R as MR
@@ -33,21 +42,31 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
 
+/** One line of the list: a section header (0), an item (1: file or place) or the empty note (2). */
+private class Row(val kind: Int, val text: String = "", val sub: String = "", val e: Entry? = null, val color: Int = 0,
+                  val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null)
+
 class MainActivity : AppCompatActivity() {
     private val ex = Executors.newSingleThreadExecutor()
+    private val thumbEx = Executors.newFixedThreadPool(2)
+    private val thumbs = LruCache<String, Bitmap>(150)
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var prefs: SharedPreferences
 
-    private var cwd = ""
+    private var cwd = ""                       // "" = the Browse page
+    private var gen = 0                        // ignores answers of a folder load that is no longer current
     private var all = listOf<Entry>()
-    private var shown = listOf<Entry>()
+    private var rows = listOf<Row>()
     private val sel = linkedSetOf<String>()
+    private var selectMode = false
     private var clip = listOf<String>()
     private var cut = false
     private var query = ""
     private var hidden = false
     private var sort = "name"
+    private val scrollAt = HashMap<String, Pair<Int, Int>>()
 
+    private lateinit var page: LinearLayout
     private lateinit var titleTv: TextView
     private lateinit var sub: TextView
     private lateinit var crumbs: LinearLayout
@@ -56,43 +75,51 @@ class MainActivity : AppCompatActivity() {
     private lateinit var list: RecyclerView
     private lateinit var bar: GlassBar
     private lateinit var barRow: LinearLayout
+    private lateinit var backBtn: View
+    private lateinit var selectBtn: TextView
     private val adapter = Adapter()
 
-    // ---- design tokens (same roles as Glimkey's SettingsUi) ----
+    // ---- tokens (same roles as Glimkey's SettingsUi) ----
     private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private fun col(attr: Int, fb: Int) = MaterialColors.getColor(this, attr, fb)
-    private val pageBg get() = if (night) ColorUtils.blendARGB(col(MR.attr.colorSurface, 0xFF141218.toInt()), Color.BLACK, 0.45f) else col(MR.attr.colorSurfaceContainer, 0xFFF2F2F7.toInt())
-    private val surface get() = if (night) col(MR.attr.colorSurfaceContainerHigh, 0xFF2B2B2B.toInt()) else col(MR.attr.colorSurfaceContainerLowest, Color.WHITE)
-    private val onSurface get() = col(MR.attr.colorOnSurface, Color.WHITE)
-    private val onSurfaceVar get() = col(MR.attr.colorOnSurfaceVariant, Color.GRAY)
-    private val selected get() = col(MR.attr.colorSecondaryContainer, 0xFFD0E4FF.toInt())
-    private val primary get() = col(MR.attr.colorPrimary, 0xFF3B82F6.toInt())
+    private fun mc(attr: Int, fb: Int) = MaterialColors.getColor(this, attr, fb)
+    private val pageBg get() = if (night) ColorUtils.blendARGB(mc(MR.attr.colorSurface, 0xFF141218.toInt()), Color.BLACK, 0.45f) else mc(MR.attr.colorSurfaceContainer, 0xFFF2F2F7.toInt())
+    private val surface get() = if (night) mc(MR.attr.colorSurfaceContainerHigh, 0xFF2B2B2B.toInt()) else mc(MR.attr.colorSurfaceContainerLowest, Color.WHITE)
+    private val onSurface get() = mc(MR.attr.colorOnSurface, Color.WHITE)
+    private val onSurfaceVar get() = mc(MR.attr.colorOnSurfaceVariant, Color.GRAY)
+    private val selectedBg get() = mc(MR.attr.colorSecondaryContainer, 0xFFD0E4FF.toInt())
+    private val primary get() = mc(MR.attr.colorPrimary, 0xFF3B82F6.toInt())
+    private val errorC get() = mc(MR.attr.colorError, Color.RED)
+    private val hair get() = (onSurface and 0x00FFFFFF) or (0x1A shl 24)
     private val medium: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD
     private val bold: Typeface get() = ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD
     private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
+    private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0xB0 else 0xD8)
+    private val int get() = Environment.getExternalStorageDirectory().path
+    private fun sdRoots() = getExternalFilesDirs(null).drop(1).filterNotNull().map { it.path.substringBefore("/Android") }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         prefs = getSharedPreferences("glimfiles", MODE_PRIVATE)
         Fs.root = prefs.getBoolean("root", false)
         hidden = prefs.getBoolean("hidden", false)
         sort = prefs.getString("sort", "name") ?: "name"
-        window.statusBarColor = pageBg; window.navigationBarColor = Color.TRANSPARENT
+        WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
-        cwd = prefs.getString("cwd", null)?.takeIf { File(it).isDirectory } ?: Environment.getExternalStorageDirectory().path
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
-                    sel.isNotEmpty() -> { sel.clear(); refresh() }
-                    query.isNotEmpty() || search.visibility == View.VISIBLE -> { search.setText(""); search.visibility = View.GONE }
-                    cwd != "/" -> load(File(cwd).parent ?: "/")
-                    else -> finish()
+                    selectMode -> endSelect()
+                    search.visibility == View.VISIBLE -> hideSearch()
+                    cwd == "" -> finish()
+                    else -> up()
                 }
             }
         })
+        load("")
     }
 
-    override fun onResume() { super.onResume(); if (hasAccess()) load(cwd) else askAccess() }
+    override fun onResume() { super.onResume(); if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) }
 
     // ---- permission ----
     private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -107,139 +134,190 @@ class MainActivity : AppCompatActivity() {
                 else requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
             }.setNegativeButton("Not now") { _, _ -> asked = false }.show()
     }
-    override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) { super.onRequestPermissionsResult(r, p, g); load(cwd) }
+    override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) { super.onRequestPermissionsResult(r, p, g); if (cwd != "") load(cwd) }
 
     // ---- layout ----
+    private fun circle(icon: Int, act: () -> Unit) = FrameLayout(this).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(glassFill()); setStroke(1.dp, hair) }
+        addView(ImageView(context).apply { setImageResource(icon); setColorFilter(onSurface) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
+        setOnClickListener { act() }
+    }
+
     private fun build() {
         val root = FrameLayout(this).apply { setBackgroundColor(pageBg) }
-        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleTv = TextView(this).apply { textSize = 32f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 16.dp, 20.dp, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
-        sub = TextView(this).apply { textSize = 13.5f; setTextColor(onSurfaceVar); setPadding(20.dp, 2.dp, 20.dp, 6.dp) }
-        crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(14.dp, 0, 14.dp, 8.dp) }
+        page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
+        backBtn = circle(R.drawable.ic_back) { up() }
+        selectBtn = TextView(this).apply {
+            text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0)
+            background = GradientDrawable().apply { cornerRadius = 22.dp.toFloat(); setColor(glassFill()); setStroke(1.dp, hair) }
+            setOnClickListener { if (selectMode) endSelect() else { selectMode = true; refresh() } }
+        }
+        top.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
+        top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        top.addView(selectBtn, LinearLayout.LayoutParams(-2, 44.dp).apply { marginEnd = 10.dp })
+        top.addView(circle(R.drawable.ic_more) { mainMenu() }, LinearLayout.LayoutParams(44.dp, 44.dp))
+
+        titleTv = TextView(this).apply { textSize = 34f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
+        sub = TextView(this).apply { textSize = 13.5f; setTextColor(onSurfaceVar); setPadding(21.dp, 0, 20.dp, 4.dp) }
+        crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(10.dp, 0, 14.dp, 4.dp) }
         crumbScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(crumbs) }
         search = EditText(this).apply {
             hint = "Search in this folder"; textSize = 16f; setSingleLine(); visibility = View.GONE
             background = round(surface, 26); setPadding(20.dp, 0, 20.dp, 0); setTextColor(onSurface); setHintTextColor(onSurfaceVar)
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty(); applyFilter() }
+                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty(); buildRows() }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
         }
-        list = RecyclerView(this).apply { layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter; clipToPadding = false; setPadding(0, 4.dp, 0, 120.dp); itemAnimator = null }
-        page.addView(titleTv); page.addView(sub); page.addView(crumbScroll)
-        page.addView(search, LinearLayout.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 0, 16.dp, 8.dp) })
+        list = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(context); adapter = this@MainActivity.adapter; itemAnimator = null
+            clipToPadding = false; setPadding(0, 6.dp, 0, 150.dp)
+        }
+        page.addView(top); page.addView(titleTv); page.addView(sub); page.addView(crumbScroll)
+        page.addView(search, LinearLayout.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 4.dp, 16.dp, 6.dp) })
         page.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(page, FrameLayout.LayoutParams(-1, -1))
-        bar = GlassBar(this, { list }, ColorUtils.setAlphaComponent(surface, if (night) 0x8C else 0xE8))
-        barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+
+        bar = GlassBar(this, { list }, glassFill())
+        barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 0, 8.dp, 0) }
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
-        root.addView(bar, FrameLayout.LayoutParams(-1, 60.dp, Gravity.BOTTOM).apply { setMargins(20.dp, 0, 20.dp, 22.dp) })
+        root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
         setContentView(root)
-        root.setOnApplyWindowInsetsListener { v, i -> v.setPadding(0, i.systemWindowInsetTop.coerceAtLeast(0), 0, 0); (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = 12.dp + i.systemWindowInsetBottom; i }
-        refreshBar()
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
+            val s = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            page.setPadding(0, s.top, 0, 0)
+            (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
+            ins
+        }
     }
 
-    private fun btn(label: String, danger: Boolean = false, act: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 14f; typeface = medium; gravity = Gravity.CENTER
-        setTextColor(if (danger) col(MR.attr.colorError, Color.RED) else onSurface)
-        layoutParams = LinearLayout.LayoutParams(0, -1, 1f); setOnClickListener { act() }
+    private fun item(icon: Int, label: String, danger: Boolean = false, act: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+        val c = if (danger) errorC else onSurface
+        addView(ImageView(context).apply { setImageResource(icon); setColorFilter(c) }, LinearLayout.LayoutParams(24.dp, 24.dp))
+        addView(TextView(context).apply { text = label; textSize = 11f; typeface = medium; setTextColor(c); gravity = Gravity.CENTER; maxLines = 1 })
+        setOnClickListener { act() }
     }
+
+    private fun needSel(): Boolean { if (sel.isEmpty()) toast("Select items first"); return sel.isNotEmpty() }
+    private fun endSelect() { selectMode = false; sel.clear(); refresh() }
 
     private fun refreshBar() {
         barRow.removeAllViews()
+        bar.visibility = if (cwd == "") View.GONE else View.VISIBLE
         when {
-            sel.isNotEmpty() -> listOf(
-                btn("Copy") { clip = sel.toList(); cut = false; sel.clear(); refresh() },
-                btn("Cut") { clip = sel.toList(); cut = true; sel.clear(); refresh() },
-                btn("Delete", true) { confirmDelete() },
-                btn("Zip") { zipDialog() },
-                btn("More") { moreMenu() },
+            selectMode -> listOf(
+                item(R.drawable.ic_copy, "Copy") { if (needSel()) { clip = sel.toList(); cut = false; endSelect() } },
+                item(R.drawable.ic_move, "Move") { if (needSel()) { clip = sel.toList(); cut = true; endSelect() } },
+                item(R.drawable.ic_delete, "Delete", true) { if (needSel()) confirmDelete() },
+                item(R.drawable.ic_more, "More") { if (needSel()) moreMenu() },
             )
             clip.isNotEmpty() -> listOf(
-                btn("Paste ${clip.size}") { paste() },
-                btn("Cancel") { clip = emptyList(); refresh() },
+                item(R.drawable.ic_paste, "Paste ${clip.size}") { paste() },
+                item(R.drawable.ic_close, "Cancel") { clip = emptyList(); refresh() },
             )
             else -> listOf(
-                btn("Places") { places() },
-                btn("Search") { search.visibility = View.VISIBLE; search.requestFocus() },
-                btn("New") { newMenu() },
-                btn("Menu") { mainMenu() },
+                item(R.drawable.ic_home, "Browse") { load("") },
+                item(R.drawable.ic_search, "Search") { showSearch() },
+                item(R.drawable.ic_add, "New") { newMenu() },
+                item(R.drawable.ic_more, "More") { mainMenu() },
             )
         }.forEach { barRow.addView(it) }
         bar.pulse()
     }
 
-    // ---- data ----
+    private fun showSearch() { search.visibility = View.VISIBLE; search.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search, 0) }
+    private fun hideSearch() {
+        search.setText(""); search.visibility = View.GONE
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken, 0)
+    }
+
+    // ---- navigation ----
+    private fun up() {
+        val roots = setOf(int, "/") + sdRoots()
+        if (cwd in roots || File(cwd).parent == null) load("") else load(File(cwd).parent!!)
+    }
+
     private fun load(path: String) {
+        if (cwd != "") (list.layoutManager as LinearLayoutManager).let { m -> scrollAt[cwd] = m.findFirstVisibleItemPosition().coerceAtLeast(0) to (list.getChildAt(0)?.top ?: 0) }
+        val my = ++gen
+        if (path == "") { cwd = ""; all = emptyList(); sel.clear(); selectMode = false; hideSearch(); buildRows(); return }
         ex.execute {
             try {
                 val l = Fs.list(path)
-                ui.post { cwd = path; prefs.edit().putString("cwd", path).apply(); all = l; sel.clear(); applyFilter(); crumbsFor(path) }
-            } catch (e: Exception) { ui.post { toast(e.message ?: "Error") } }
+                ui.post { if (my == gen) { if (path != cwd) { hideSearch(); selectMode = false }; cwd = path; all = l; sel.removeAll { p -> l.none { it.path == p } }; buildRows(true) } }
+            } catch (e: Exception) { ui.post { if (my == gen) toast(e.message ?: "Error") } }
         }
     }
 
-    private fun applyFilter() {
-        shown = all.filter { (hidden || !it.name.startsWith(".")) && (query.isEmpty() || it.name.contains(query, true)) }
-            .sortedWith(Comparator { a, b ->
-                if (a.dir != b.dir) (if (a.dir) -1 else 1) else when (sort) {
-                    "size" -> b.size.compareTo(a.size); "date" -> b.mtime.compareTo(a.mtime); else -> a.name.compareTo(b.name, true)
-                }
-            })
+    private fun free(p: String) = try { val s = StatFs(p); "${size(s.availableBytes)} free of ${size(s.totalBytes)}" } catch (_: Exception) { "" }
+
+    private fun buildRows(restore: Boolean = false) {
+        val r = mutableListOf<Row>()
+        if (cwd == "") {
+            r += Row(0, "Locations")
+            r += Row(1, "Internal storage", free(int), color = 0xFF3B82F6.toInt(), act = { load(int) })
+            sdRoots().forEach { s -> r += Row(1, "SD card", free(s), color = 0xFFF59E0B.toInt(), act = { load(s) }) }
+            r += Row(1, "Device root", "/", color = 0xFF8E8E93.toInt(), act = { load("/") })
+            if (Fs.root) { r += Row(1, "Data", "/data", color = 0xFFEF4444.toInt(), act = { load("/data") }); r += Row(1, "System", "/system", color = 0xFFEF4444.toInt(), act = { load("/system") }) }
+            val fav = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies").filter { File(int, it).isDirectory }
+            if (fav.isNotEmpty()) { r += Row(0, "Favorites"); fav.forEach { n -> r += Row(1, n, File(int, n).path.removePrefix(int), color = 0xFF4BA3F7.toInt(), act = { load(File(int, n).path) }) } }
+            r += Row(0, "Settings")
+            r += Row(1, "Root access", if (Fs.root) "Folders open through su" else "Allows /data, /system and protected folders", color = 0xFF34C759.toInt(), tile = "su", value = if (Fs.root) "On" else "Off", act = { toggleRoot() })
+            r += Row(1, "Hidden files", "Show files starting with a dot", color = 0xFF8E8E93.toInt(), tile = ".", value = if (hidden) "On" else "Off", act = { toggleHidden() })
+            r += Row(1, "Sort by", "Folders always first", color = 0xFF5856D6.toInt(), tile = "A", value = sort.replaceFirstChar { it.uppercase() }, act = { sortMenu() })
+        } else {
+            val l = all.filter { (hidden || !it.name.startsWith(".")) && (query.isEmpty() || it.name.contains(query, true)) }
+                .sortedWith(Comparator { a, b ->
+                    if (a.dir != b.dir) (if (a.dir) -1 else 1) else when (sort) {
+                        "size" -> b.size.compareTo(a.size); "date" -> b.mtime.compareTo(a.mtime); else -> a.name.compareTo(b.name, true)
+                    }
+                })
+            l.forEach { r += Row(1, e = it) }
+            if (l.isEmpty()) r += Row(2, if (query.isEmpty()) "Empty folder" else "No results")
+        }
+        rows = r
         refresh()
+        if (restore) scrollAt[cwd]?.let { (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(it.first, it.second) }
     }
 
     private fun refresh() {
-        titleTv.text = if (sel.isNotEmpty()) "${sel.size} selected" else File(cwd).name.ifEmpty { "/" }
-        sub.text = "${shown.size} items" + if (Fs.root) "  ·  Root" else ""
-        adapter.notifyDataSetChanged(); refreshBar()
+        val home = cwd == ""
+        titleTv.text = when { home -> "Browse"; selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"; else -> File(cwd).name.ifEmpty { "/" } }
+        sub.text = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
+        sub.visibility = if (sub.text.isEmpty()) View.GONE else View.VISIBLE
+        backBtn.visibility = if (home) View.INVISIBLE else View.VISIBLE
+        selectBtn.visibility = if (home) View.GONE else View.VISIBLE
+        selectBtn.text = if (selectMode) "Done" else "Select"
+        crumbScroll.visibility = if (home) View.GONE else View.VISIBLE
+        if (!home) crumbsFor(cwd)
+        adapter.notifyDataSetChanged()
+        refreshBar()
     }
 
     private fun crumbsFor(path: String) {
         crumbs.removeAllViews()
+        val parts = listOf("Browse") + path.split("/").filter { it.isNotEmpty() }
         var acc = ""
-        val parts = listOf("/") + path.split("/").filter { it.isNotEmpty() }
         parts.forEachIndexed { i, p ->
-            acc = if (i == 0) "/" else File(acc, p).path
-            val target = acc
+            if (i > 0) acc = File(if (acc.isEmpty()) "/" else acc, p).path
+            val target = if (i == 0) "" else acc
+            val last = i == parts.lastIndex
+            if (i > 0) crumbs.addView(TextView(this).apply { text = "›"; setTextColor(onSurfaceVar); textSize = 14f })
             crumbs.addView(TextView(this).apply {
-                text = p; textSize = 13.5f; typeface = medium; setPadding(12.dp, 6.dp, 12.dp, 6.dp)
-                setTextColor(if (i == parts.lastIndex) onSurface else onSurfaceVar)
-                background = round(if (i == parts.lastIndex) surface else Color.TRANSPARENT, 16)
-                setOnClickListener { load(target) }
+                text = p; textSize = 13.5f; typeface = if (last) bold else medium; setPadding(8.dp, 6.dp, 8.dp, 6.dp)
+                setTextColor(if (last) onSurface else primary)
+                if (!last) setOnClickListener { load(target) }
             })
         }
         crumbScroll.post { crumbScroll.fullScroll(View.FOCUS_RIGHT) }
     }
 
     // ---- list ----
-    private inner class VH(val row: LinearLayout, val icon: FileIcon, val name: TextView, val meta: TextView) : RecyclerView.ViewHolder(row)
-    private inner class Adapter : RecyclerView.Adapter<VH>() {
-        override fun getItemCount() = shown.size
-        override fun onCreateViewHolder(p: ViewGroup, t: Int): VH {
-            val row = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 10.dp, 16.dp, 10.dp)
-                layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 3.dp, 16.dp, 3.dp) }
-            }
-            val icon = FileIcon(this@MainActivity)
-            val box = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-            val name = TextView(this@MainActivity).apply { textSize = 16f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
-            val meta = TextView(this@MainActivity).apply { textSize = 12.5f; setTextColor(onSurfaceVar); maxLines = 1 }
-            box.addView(name); box.addView(meta)
-            row.addView(icon, LinearLayout.LayoutParams(42.dp, 42.dp))
-            row.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = 14.dp })
-            return VH(row, icon, name, meta)
-        }
-        override fun onBindViewHolder(h: VH, i: Int) {
-            val e = shown[i]
-            h.icon.bind(e); h.name.text = e.name
-            h.meta.text = (if (e.dir) "Folder" else size(e.size)) + "  ·  " + DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(e.mtime)) + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
-            h.row.background = round(if (e.path in sel) selected else surface, 20)
-            h.row.setOnClickListener { if (sel.isNotEmpty()) toggle(e) else open(e) }
-            h.row.setOnLongClickListener { toggle(e); true }
-        }
-    }
     private fun toggle(e: Entry) { if (!sel.remove(e.path)) sel.add(e.path); refresh() }
     private fun size(b: Long): String {
         if (b < 1024) return "$b B"
@@ -248,57 +326,154 @@ class MainActivity : AppCompatActivity() {
         return String.format("%.1f %s", v, u[i])
     }
 
+    private val imgExt = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+    private fun thumb(icon: FileIcon, e: Entry) {
+        if (e.name.substringAfterLast('.', "").lowercase() !in imgExt) return
+        thumbs.get(e.path)?.let { icon.setThumb(e.path, it); return }
+        thumbEx.execute {
+            try {
+                if (!File(e.path).canRead()) return@execute
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(e.path, o)
+                var s = 1; while (o.outWidth / (s * 2) >= 160 && o.outHeight / (s * 2) >= 160) s *= 2
+                val bm = BitmapFactory.decodeFile(e.path, BitmapFactory.Options().apply { inSampleSize = s }) ?: return@execute
+                thumbs.put(e.path, bm); icon.post { icon.setThumb(e.path, bm) }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private inner class RowView : LinearLayout(this@MainActivity) {
+        val dot = CheckDot(context, primary)
+        val icon = FileIcon(context)
+        val name = TextView(context).apply { textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
+        val meta = TextView(context).apply { textSize = 13f; setTextColor(onSurfaceVar); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val value = TextView(context).apply { textSize = 15f; setTextColor(onSurfaceVar) }
+        val chev = ImageView(context).apply { setImageResource(R.drawable.ic_chevron); setColorFilter(onSurfaceVar) }
+        val div = View(context)
+        val content = LinearLayout(context)
+        init {
+            orientation = VERTICAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 0) }
+            content.orientation = HORIZONTAL; content.gravity = Gravity.CENTER_VERTICAL; content.setPadding(14.dp, 9.dp, 14.dp, 9.dp)
+            val box = LinearLayout(context).apply { orientation = VERTICAL; addView(name); addView(meta) }
+            content.addView(dot, LayoutParams(24.dp, 24.dp).apply { marginEnd = 12.dp })
+            content.addView(icon, LayoutParams(44.dp, 44.dp))
+            content.addView(box, LayoutParams(0, -2, 1f).apply { marginStart = 14.dp; marginEnd = 8.dp })
+            content.addView(value); content.addView(chev, LayoutParams(20.dp, 20.dp))
+            addView(content, LayoutParams(-1, -2))
+            div.setBackgroundColor(hair)
+            addView(div, LayoutParams(-1, 1))
+        }
+        fun bind(pos: Int, r: Row) {
+            val first = pos == 0 || rows[pos - 1].kind == 0
+            val last = pos == rows.lastIndex || rows[pos + 1].kind != 1
+            val t = if (first) 22.dp.toFloat() else 0f; val b = if (last) 22.dp.toFloat() else 0f
+            val e = r.e
+            val checked = e != null && e.path in sel
+            background = GradientDrawable().apply { setColor(if (checked) selectedBg else surface); cornerRadii = floatArrayOf(t, t, t, t, b, b, b, b) }
+            val dotOn = selectMode && e != null
+            dot.visibility = if (dotOn) View.VISIBLE else View.GONE; dot.on = checked
+            (div.layoutParams as LayoutParams).apply { marginStart = 72.dp + if (dotOn) 36.dp else 0; height = 1 }
+            div.visibility = if (last) View.GONE else View.VISIBLE
+            if (e != null) {
+                name.text = e.name
+                if (e.dir) icon.folder(0xFF4BA3F7.toInt()) else { icon.file(e, night); thumb(icon, e) }
+                meta.text = (if (e.dir) "" else size(e.size) + "  ·  ") + DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(e.mtime)) + if (e.perm.isNotEmpty()) "  ·  ${e.perm}" else ""
+                value.visibility = View.GONE; chev.visibility = View.GONE
+                setOnClickListener { if (selectMode) toggle(e) else if (e.dir) load(e.path) else open(e) }
+                setOnLongClickListener { selectMode = true; toggle(e); true }
+            } else {
+                name.text = r.text; meta.text = r.sub
+                if (r.tile.isEmpty()) icon.folder(r.color) else icon.tile(r.color, r.tile)
+                value.visibility = if (r.value != null) View.VISIBLE else View.GONE; value.text = r.value.orEmpty()
+                chev.visibility = if (r.value == null) View.VISIBLE else View.GONE
+                setOnClickListener { r.act?.invoke() }; setOnLongClickListener(null)
+            }
+        }
+    }
+
+    private inner class VH(v: View) : RecyclerView.ViewHolder(v)
+    private inner class Adapter : RecyclerView.Adapter<VH>() {
+        override fun getItemCount() = rows.size
+        override fun getItemViewType(i: Int) = rows[i].kind
+        override fun onCreateViewHolder(p: ViewGroup, t: Int): VH = VH(when (t) {
+            0 -> TextView(this@MainActivity).apply {
+                textSize = 13.5f; typeface = medium; setTextColor(onSurfaceVar); setPadding(36.dp, 22.dp, 20.dp, 8.dp)
+                layoutParams = RecyclerView.LayoutParams(-1, -2)
+            }
+            2 -> TextView(this@MainActivity).apply {
+                textSize = 16f; setTextColor(onSurfaceVar); gravity = Gravity.CENTER; setPadding(24.dp, 80.dp, 24.dp, 24.dp)
+                layoutParams = RecyclerView.LayoutParams(-1, -2)
+            }
+            else -> RowView()
+        })
+        override fun onBindViewHolder(h: VH, i: Int) {
+            val r = rows[i]
+            if (r.kind == 1) (h.itemView as RowView).bind(i, r) else (h.itemView as TextView).text = r.text
+        }
+    }
+
     // ---- actions ----
     private fun open(e: Entry) {
-        if (e.dir) { load(e.path); return }
         if (Archive.isArchive(e.name) && !e.name.endsWith(".apk")) {
-            choose(e.name, listOf("Extract here" to { extract(e, File(cwd)) }, "Extract to \"${File(e.name).nameWithoutExtension}/\"" to { extract(e, File(cwd, File(e.name).nameWithoutExtension)) }, "Open with…" to { view(e) }))
+            choose(e.name, listOf("Extract here" to { extract(e, File(cwd)) },
+                "Extract to \"${File(e.name).nameWithoutExtension}\"" to { extract(e, File(cwd, File(e.name).nameWithoutExtension)) }, "Open with…" to { view(e) }))
         } else view(e)
     }
 
+    private fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+
     private fun view(e: Entry) = async({ Fs.readable(e.path, cacheDir) }) { f ->
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
         val uri = FileProvider.getUriForFile(this, "$packageName.fp", f)
-        try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), e.name)) }
+        try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), e.name)) }
         catch (_: Exception) { toast("No app can open this file") }
+    }
+
+    private fun share(e: Entry) = async({ Fs.readable(e.path, cacheDir) }) { f ->
+        val uri = FileProvider.getUriForFile(this, "$packageName.fp", f)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime(f)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), e.name))
     }
 
     private fun extract(e: Entry, dest: File) = busy("Extracting…") { Archive.extract(Fs.readable(e.path, cacheDir), dest) }
 
     private fun paste() {
-        val items = clip; val move = cut
-        busy(if (move) "Moving…" else "Copying…") { items.forEach { if (move) Fs.move(it, cwd) else Fs.copy(it, cwd) }; clip = emptyList() }
+        val items = clip; val move = cut; val dir = cwd
+        busy(if (move) "Moving…" else "Copying…") { items.forEach { if (move) Fs.move(it, dir) else Fs.copy(it, dir) }; clip = emptyList() }
     }
 
     private fun confirmDelete() {
         val items = sel.toList()
         MaterialAlertDialogBuilder(this).setTitle("Delete ${items.size} item(s)?").setMessage("This can't be undone.")
-            .setPositiveButton("Delete") { _, _ -> busy("Deleting…") { items.forEach { Fs.delete(it) } } }.setNegativeButton("Cancel", null).show()
+            .setPositiveButton("Delete") { _, _ -> selectMode = false; sel.clear(); busy("Deleting…") { items.forEach { Fs.delete(it) } } }.setNegativeButton("Cancel", null).show()
     }
 
     private fun zipDialog() {
-        val items = sel.toList()
-        choose("Compress", listOf("Zip" to { ask("Zip name", File(items[0]).nameWithoutExtension) { n -> busy("Compressing…") { Archive.zip(items, File(Fs.uniq(cwd, "$n.zip"))) } } },
-            "7z" to { ask("7z name", File(items[0]).nameWithoutExtension) { n -> busy("Compressing…") { Archive.sevenZ(items, File(Fs.uniq(cwd, "$n.7z"))) } } }))
+        val items = sel.toList(); val dir = cwd; val base = File(items[0]).nameWithoutExtension
+        choose("Compress", listOf(
+            "Zip" to { ask("Archive name", base) { n -> endSelect(); busy("Compressing…") { Archive.zip(items, File(Fs.uniq(dir, "$n.zip"))) } } },
+            "7z" to { ask("Archive name", base) { n -> endSelect(); busy("Compressing…") { Archive.sevenZ(items, File(Fs.uniq(dir, "$n.7z"))) } } }))
     }
 
     private fun moreMenu() {
         val one = sel.singleOrNull()?.let { p -> all.firstOrNull { it.path == p } }
-        val m = mutableListOf("Select all" to { sel.addAll(shown.map { it.path }); refresh() })
+        val m = mutableListOf<Pair<String, () -> Unit>>()
+        m += "Compress…" to { zipDialog() }
+        m += "Select all" to { sel.addAll(rows.mapNotNull { it.e?.path }); refresh() }
         if (one != null) {
-            m += "Rename" to { ask("Rename", one.name) { n -> busy("Renaming…") { Fs.rename(one.path, n) } } }
+            m += "Rename" to { ask("Rename", one.name) { n -> endSelect(); busy("Renaming…") { Fs.rename(one.path, n) } } }
             m += "Properties" to { props(one) }
-            if (Fs.root) m += "Permissions (chmod)" to { ask("Octal mode, e.g. 644", "644") { n -> busy("Applying…") { Fs.chmod(one.path, n) } } }
+            if (!one.dir) m += "Share" to { share(one) }
+            if (Fs.root) m += "Permissions (chmod)" to { ask("Octal mode, e.g. 644", "644") { n -> endSelect(); busy("Applying…") { Fs.chmod(one.path, n) } } }
             if (!one.dir && Archive.isArchive(one.name)) m += "Extract here" to { extract(one, File(cwd)) }
         }
-        choose("More", m)
+        choose("Actions", m)
     }
 
     private fun props(e: Entry) = async({ if (e.dir) Fs.size(e.path) else e.size }) { sz ->
         val f = File(e.path)
         MaterialAlertDialogBuilder(this).setTitle(e.name).setMessage(
             "Path: ${e.path}\nSize: ${size(sz)} ($sz bytes)\nModified: ${DateFormat.getDateTimeInstance().format(Date(e.mtime))}\n" +
-                (if (e.perm.isNotEmpty()) "Permissions: ${e.perm}\n" else "Access: ${if (f.canRead()) "read " else ""}${if (f.canWrite()) "write" else ""}\n")
+                (if (e.perm.isNotEmpty()) "Permissions: ${e.perm}" else "Access: ${if (f.canRead()) "read " else ""}${if (f.canWrite()) "write" else ""}")
         ).setPositiveButton("OK", null).show()
     }
 
@@ -307,41 +482,49 @@ class MainActivity : AppCompatActivity() {
         "File" to { ask("File name", "") { n -> busy("Creating…") { Fs.touch(File(cwd, n).path) } } },
     ))
 
-    private fun mainMenu() = choose("Glimfiles", listOf(
-        "Sort: " + sort to { choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") })) },
-        (if (hidden) "Hide" else "Show") + " hidden files" to { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); applyFilter() },
-        "Root access: " + (if (Fs.root) "on" else "off") to { toggleRoot() },
-        "Select all" to { sel.addAll(shown.map { it.path }); refresh() },
-        "Refresh" to { load(cwd) },
-    ))
-    private fun setSort(s: String) { sort = s; prefs.edit().putString("sort", s).apply(); applyFilter() }
-
-    private fun toggleRoot() {
-        if (Fs.root) { Fs.root = false; prefs.edit().putBoolean("root", false).apply(); refresh(); return }
-        async({ Sh.hasRoot() }) { ok ->
-            Fs.root = ok; prefs.edit().putBoolean("root", ok).apply()
-            toast(if (ok) "Root granted" else "Root denied or not available"); refresh()
-        }
+    private fun mainMenu() {
+        val m = mutableListOf<Pair<String, () -> Unit>>()
+        if (cwd != "") { m += "New folder" to { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } }; m += "Refresh" to { load(cwd) } }
+        m += "Sort by…" to { sortMenu() }
+        m += (if (hidden) "Hide hidden files" else "Show hidden files") to { toggleHidden() }
+        m += "Root access: " + (if (Fs.root) "on" else "off") to { toggleRoot() }
+        choose("Glimfiles", m)
     }
 
-    private fun places() {
-        val p = mutableListOf<Pair<String, () -> Unit>>()
-        val int = Environment.getExternalStorageDirectory().path
-        p += "Internal storage" to { load(int) }
-        p += "Downloads" to { load("$int/Download") }
-        p += "DCIM" to { load("$int/DCIM") }
-        getExternalFilesDirs(null).drop(1).filterNotNull().forEach { d -> val r = d.path.substringBefore("/Android"); p += "SD card (${File(r).name})" to { load(r) } }
-        p += "/ (root)" to { load("/") }
-        p += "/data" to { load("/data") }
-        p += "/system" to { load("/system") }
-        choose("Go to", p)
+    private fun sortMenu() = choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") }))
+    private fun setSort(s: String) { sort = s; prefs.edit().putString("sort", s).apply(); buildRows() }
+    private fun toggleHidden() { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); buildRows() }
+
+    private fun toggleRoot() {
+        if (Fs.root) { Fs.root = false; prefs.edit().putBoolean("root", false).apply(); buildRows(); return }
+        toast("Waiting for root permission…")
+        async({ Sh.hasRoot() }) { ok ->
+            Fs.root = ok; prefs.edit().putBoolean("root", ok).apply()
+            toast(if (ok) "Root granted" else "Root denied or not available"); buildRows()
+        }
     }
 
     // ---- helpers ----
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-    private fun choose(t: String, items: List<Pair<String, () -> Unit>>) =
-        MaterialAlertDialogBuilder(this).setTitle(t).setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
+    /** iOS-style action sheet. */
+    private fun choose(t: String, items: List<Pair<String, () -> Unit>>) {
+        val d = BottomSheetDialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(0, 14.dp, 0, 20.dp)
+            val r = 28.dp.toFloat()
+            background = GradientDrawable().apply { setColor(surface); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+        }
+        box.addView(TextView(this).apply { text = t; textSize = 13.5f; typeface = medium; setTextColor(onSurfaceVar); setPadding(24.dp, 0, 24.dp, 8.dp); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+        items.forEach { (n, a) ->
+            box.addView(TextView(this).apply {
+                text = n; textSize = 17f; typeface = medium; gravity = Gravity.CENTER_VERTICAL; setPadding(24.dp, 0, 24.dp, 0)
+                setTextColor(onSurface); setOnClickListener { d.dismiss(); a() }
+            }, LinearLayout.LayoutParams(-1, 54.dp))
+        }
+        d.setContentView(box); d.show()
+        d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
+    }
 
     private fun ask(t: String, init: String, ok: (String) -> Unit) {
         val et = EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) }
@@ -361,7 +544,7 @@ class MainActivity : AppCompatActivity() {
             .setView(ProgressBar(this).apply { isIndeterminate = true; setPadding(0, 16.dp, 0, 8.dp) }).show()
         ex.execute {
             val err = try { job(); null } catch (e: Exception) { e.message ?: "Error" }
-            ui.post { dlg.dismiss(); err?.let { toast(it) }; load(cwd) }
+            ui.post { dlg.dismiss(); err?.let { toast(it) }; if (cwd != "") load(cwd) else buildRows() }
         }
     }
 }
