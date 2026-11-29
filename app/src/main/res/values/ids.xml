@@ -1,1 +1,2 @@
-<resources><item name="blur_fx_radius" type="id" /></resources>
+<resources><item name="blur_fx_radius" type="id" />    <item name="rest_alpha" type="id" />
+</resources>

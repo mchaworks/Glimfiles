@@ -127,7 +127,7 @@ internal fun View.fx(s: Float, dir: BlurDir, sign: Int) {
 internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int, strength: Float = 1f) {
     val c = s.coerceIn(0f, 1f); val k = 1f - c
     val st = Feel.style
-    alpha = if (st == 0) k * k else k
+    alpha = (getTag(R.id.rest_alpha) as? Float ?: 1f) * (if (st == 0) k * k else k)      // rest_alpha: a label that is meant to sit hidden (the collapsed top-bar title) stays hidden after a text swap
     val sc = if (st == 0) 1f - (1f - Feel.SCALE_MIN) * c else 1f
     scaleX = sc; scaleY = sc
     val d = if (st == 2) 0f else -sign * Feel.SHIFT_DP * (if (st == 1) 3f else 1.5f) * resources.displayMetrics.density * c

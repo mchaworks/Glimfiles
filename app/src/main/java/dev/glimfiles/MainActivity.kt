@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity() {
         backBtn = circle(R.drawable.ic_back) { up() }
         selectBtn = TextView(this).apply { text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0) }
         selectWrap = glassPill(selectBtn, FrameLayout.LayoutParams(-2, -1, Gravity.CENTER)) { if (selectMode) endSelect() else { selectMode = true; refresh() } }
-        inlineTitle = TextView(this).apply { textSize = 17f; typeface = bold; setTextColor(onSurface); gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; alpha = 0f }
+        inlineTitle = TextView(this).apply { textSize = 17f; typeface = bold; setTextColor(onSurface); gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; alpha = 0f; setTag(R.id.rest_alpha, 0f) }
         topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
         topRow.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
         topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
@@ -501,7 +501,7 @@ class MainActivity : AppCompatActivity() {
         val lm = list.layoutManager as LinearLayoutManager
         val collapsed = lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
         if (inlineTitle.tag != collapsed) {
-            inlineTitle.tag = collapsed
+            inlineTitle.tag = collapsed; inlineTitle.setTag(R.id.rest_alpha, if (collapsed) 1f else 0f)
             inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
         }
         glass.forEach { if (it.isShown && it.alpha > 0.02f) it.pulse(500) }      // hidden buttons (back/select on Browse, the + button) don't re-render the backdrop
@@ -826,8 +826,15 @@ class MainActivity : AppCompatActivity() {
         }
         sw("Blur under bars", "Glass blur at the top and bottom edges", 0xFF64D2FF.toInt(), "", R.drawable.ic_image, Feel.edgeBlur) {
             Feel.edgeBlur = !Feel.edgeBlur; savePref { putBoolean("edgeBlur2", Feel.edgeBlur) }
-            val v = if (Feel.edgeBlur) View.VISIBLE else View.GONE
-            topFade.visibility = v; bottomFade.visibility = v; updateScrim(); buildRows()
+            val on = Feel.edgeBlur
+            list.postDelayed({
+                // let the row's press spring finish first: attaching two live glass layers mid-animation is what froze the row
+                for (i in 0 until list.childCount) list.getChildAt(i).apply { animate().cancel(); scaleX = 1f; scaleY = 1f }
+                val v = if (on) View.VISIBLE else View.GONE
+                topFade.visibility = v; bottomFade.visibility = v
+                buildRows()
+                list.post { updateScrim(); if (on) { bottomFade.pulse(600); topFade.pulse(600) } }
+            }, 160)
         }
         sw("Blur behind sheets", "Soften the page while a sheet is open", 0xFF32ADE6.toInt(), "", R.drawable.ic_image, Feel.sheetBlur) {
             Feel.sheetBlur = !Feel.sheetBlur; savePref { putBoolean("sheetBlur", Feel.sheetBlur) }; buildRows()
@@ -904,6 +911,7 @@ class MainActivity : AppCompatActivity() {
             val first = pos == 0 || !grouped(rows[pos - 1].kind)
             val last = pos == rows.lastIndex || !grouped(rows[pos + 1].kind)
             applyBg(this, first, last)
+            animate().cancel(); scaleX = 1f; scaleY = 1f      // a rebind right after the tap must not leave the row frozen at its pressed size
             div.visibility = if (last) View.GONE else View.VISIBLE
             name.text = r.text; meta.text = r.sub; meta.visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE
             tileOf(icon, r)
