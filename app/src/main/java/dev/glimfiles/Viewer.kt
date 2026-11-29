@@ -3,18 +3,24 @@ package dev.glimfiles
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -36,6 +42,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -45,8 +52,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
-import android.widget.MediaController
+import android.widget.SeekBar
 import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -106,12 +114,25 @@ class ViewerActivity : Activity() {
     private val ink by lazy { mc(MR.attr.colorOnSurface, Color.WHITE) }
     private val dim by lazy { mc(MR.attr.colorOnSurfaceVariant, Color.GRAY) }
     private val primary by lazy { mc(MR.attr.colorPrimary, 0xFF4A4D55.toInt()) }
-    private val chipBg by lazy { mc(MR.attr.colorSecondaryContainer, 0xFFE3E4E8.toInt()) }
+    private val errorC by lazy { mc(MR.attr.colorError, Color.RED) }
     private val glassFill by lazy { ColorUtils.setAlphaComponent(surface, if (night) 0xD4 else 0xE0) }
     private val codeBg by lazy { (ink and 0x00FFFFFF) or (0x14 shl 24) }
+    private val medium: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD }
+    private val bold: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD }
 
     private lateinit var root: FrameLayout
-    private lateinit var content: FrameLayout
+    private lateinit var content: FrameLayout          // what the glass refracts
+    private lateinit var topRow: LinearLayout
+    private lateinit var inlineTitle: TextView
+    private lateinit var topScrim: View
+    private lateinit var topFade: TopFade
+    private lateinit var moreBtn: View
+    private var titleTv: TextView? = null
+    private var subTv: TextView? = null
+    private val glass = ArrayList<GlassBar>()
+    private val ui = Handler(Looper.getMainLooper())
+    private var menu: MorphMenu? = null
+    private var plain: CharSequence? = null
     private var topI = 0
     private var botI = 0
     private var started = false
@@ -129,11 +150,11 @@ class ViewerActivity : Activity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         root = FrameLayout(this).apply { setBackgroundColor(pageBg) }
-        content = FrameLayout(this)
+        content = FrameLayout(this).apply { setBackgroundColor(if (kind == "av" && !isAudio()) Color.BLACK else pageBg) }
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
-            val s = ins.getInsets(WindowInsetsCompat.Type.systemBars())
+            val s = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             topI = s.top; botI = s.bottom
             if (!started) { started = true; build() }
             ins
@@ -141,36 +162,45 @@ class ViewerActivity : Activity() {
     }
 
     override fun finish() { super.finish(); overridePendingTransition(R.anim.v_hold, R.anim.v_out) }
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { if (menu?.isOpen == true) menu?.dismiss() else super.onBackPressed() }
 
     override fun onDestroy() {
         super.onDestroy()
+        ui.removeCallbacksAndMessages(null)
         pdfEx.shutdownNow()
         try { synchronized(this) { pdf?.close() } } catch (_: Throwable) {}
         pdf = null
     }
 
-    // ---------- chrome ----------
+    private fun isAudio() = name.substringAfterLast('.', "").lowercase() in setOf("mp3", "m4a", "aac", "wav", "ogg", "opus", "flac")
+    private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
+
+    // ---------- chrome (same pieces as the browser: floating glass buttons, progressive blur, big title that collapses) ----------
     private fun circle(icon: Int, act: () -> Unit) = GlassBar(this, { content }, glassFill).apply {
         addView(ImageView(context).apply { setImageResource(icon); setColorFilter(ink) }, FrameLayout.LayoutParams(22.dp, 22.dp, Gravity.CENTER))
         addView(GlowRing(context), FrameLayout.LayoutParams(-1, -1))
-        setOnClickListener { act() }; Feel.squish(this, 1.07f, 0.91f)
+        setOnClickListener { act() }; Feel.squish(this, 1.07f, 0.91f); glass += this
     }
 
     private fun build() {
-        val back = circle(R.drawable.ic_back) { finish() }
-        val ext = circle(R.drawable.ic_share) { external() }
-        val title = GlassBar(this, { content }, glassFill).apply {
-            addView(TextView(context).apply {
-                text = name; textSize = 15f; setTextColor(ink); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0)
-                maxWidth = resources.displayMetrics.widthPixels - 2 * (44 + 12 + 12).dp
-            }, FrameLayout.LayoutParams(-2, -1, Gravity.CENTER))
-            addView(GlowRing(context), FrameLayout.LayoutParams(-1, -1))
+        topFade = TopFade(this, { content }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6)).apply { alpha = 0f }
+        topScrim = View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB8 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f
         }
-        val top = topI + 8.dp
-        root.addView(back, FrameLayout.LayoutParams(44.dp, 44.dp, Gravity.START or Gravity.TOP).apply { setMargins(12.dp, top, 0, 0) })
-        root.addView(ext, FrameLayout.LayoutParams(44.dp, 44.dp, Gravity.END or Gravity.TOP).apply { setMargins(0, top, 12.dp, 0) })
-        root.addView(title, FrameLayout.LayoutParams(-2, 44.dp, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = top })
+        root.addView(topFade, FrameLayout.LayoutParams(-1, topI + 96.dp, Gravity.TOP))
+        root.addView(topScrim, FrameLayout.LayoutParams(-1, topI + 84.dp, Gravity.TOP))
+        val back = circle(R.drawable.ic_back) { finish() }
+        moreBtn = circle(R.drawable.ic_more) { openMenu() }
+        inlineTitle = TextView(this).apply {
+            text = name; textSize = 17f; typeface = bold; setTextColor(ink); gravity = Gravity.CENTER; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; alpha = 0f
+        }
+        topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, topI + 8.dp, 16.dp, 0) }
+        topRow.addView(back, LinearLayout.LayoutParams(44.dp, 44.dp))
+        topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
+        topRow.addView(moreBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
+        root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         when (kind) {
             "img" -> showImage()
             "pdf" -> showPdf()
@@ -183,12 +213,98 @@ class ViewerActivity : Activity() {
         }
     }
 
+    /** Scrim, blur band and inline title follow the scroll position exactly like the file list does. */
+    private fun chrome(scrolled: Boolean, collapsed: Boolean) {
+        if (topScrim.tag != scrolled) {
+            topScrim.tag = scrolled
+            topScrim.animate().alpha(if (scrolled) 1f else 0f).setDuration(150).start()
+            topFade.animate().alpha(if (scrolled) 1f else 0f).setDuration(150).start()
+        }
+        if (scrolled) topFade.pulse(500)
+        if (inlineTitle.tag != collapsed) {
+            inlineTitle.tag = collapsed
+            inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
+        }
+        glass.forEach { if (it.isShown) it.pulse(500) }
+    }
+
+    private fun fullBleedTitle() { inlineTitle.alpha = 1f; inlineTitle.tag = true }
+
+    private fun size(b: Long): String {
+        if (b < 1024) return "$b B"
+        val u = arrayOf("KB", "MB", "GB", "TB"); var v = b / 1024.0; var i = 0
+        while (v >= 1024 && i < 3) { v /= 1024; i++ }
+        return if (v >= 100 || i == 0 && v == Math.floor(v)) "${v.toInt()} ${u[i]}" else "%.1f %s".format(v, u[i])
+    }
+
+    private fun meta(extra: String = ""): String {
+        val ext = name.substringAfterLast('.', "").uppercase()
+        val label = when (kind) { "docx" -> "Word document"; "pptx" -> "Presentation"; "xlsx" -> "Spreadsheet"; "md" -> "Markdown"; else -> ext.ifEmpty { "File" } }
+        return label + extra + "  ·  " + size(file.length()) + "  ·  " + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(file.lastModified()))
+    }
+
+    /** Large title block, first thing in the scroll content (same metrics as the browser's header). */
+    private fun header(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(0, topI + 60.dp, 0, 0)
+        val t = TextView(context).apply {
+            text = name.substringBeforeLast('.', name).ifEmpty { name }; textSize = 34f; typeface = bold; setTextColor(ink)
+            setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        }
+        val sub = TextView(context).apply { text = meta(); textSize = 13.5f; setTextColor(dim); setPadding(21.dp, 0, 20.dp, 12.dp) }
+        titleTv = t; subTv = sub
+        addView(t); addView(sub)
+    }
+
+    /** Header + body inside one scroller; returns the scroller. */
+    private fun page(vararg body: View): ScrollView {
+        val hdr = header()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, botI + 110.dp) }
+        col.addView(hdr, LinearLayout.LayoutParams(-1, -2))
+        body.forEach { col.addView(it) }
+        val sv = ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(col, ViewGroup.LayoutParams(-1, -2)) }
+        sv.setOnScrollChangeListener { _, _, y, _, _ -> chrome(y > 0, hdr.top + (titleTv?.bottom ?: 0) - y < topI + 52.dp) }
+        content.addView(sv, FrameLayout.LayoutParams(-1, -1))
+        return sv
+    }
+
+    private fun card(inner: View) = FrameLayout(this).apply {
+        background = round(surface, 22)
+        addView(inner, FrameLayout.LayoutParams(-1, -2))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 12.dp) }
+    }
+
+    private fun body(mono: Boolean) = TextView(this).apply {
+        setTextColor(ink); setPadding(20.dp, 18.dp, 20.dp, 18.dp)
+        if (mono) { typeface = Typeface.MONOSPACE; textSize = 12.5f; setLineSpacing(2.dp.toFloat(), 1f) } else { textSize = 16f; setLineSpacing(3.dp.toFloat(), 1f) }
+    }
+
+    /** Floating glass pill at the bottom, like the browser's dock. */
+    private fun dock(inner: View, w: Int, h: Int = 56): GlassBar = GlassBar(this, { content }, glassFill).apply {
+        addView(inner, FrameLayout.LayoutParams(-1, -1)); addView(GlowRing(context), FrameLayout.LayoutParams(-1, -1)); glass += this
+        root.addView(this, FrameLayout.LayoutParams(w, h.dp, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = botI + 14.dp; if (w == -1) { leftMargin = 24.dp; rightMargin = 24.dp } })
+    }
+
+    // ---------- menu ----------
+    private fun openMenu() {
+        val m = mutableListOf<MenuEntry>()
+        plain?.let { t -> m += MenuEntry("Copy text", R.drawable.ic_copy) {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(name, t))
+            Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+        } }
+        m += MenuEntry("Open with…", R.drawable.ic_more) { external() }
+        m += MenuEntry("Share", R.drawable.ic_share) { share() }
+        menu = MorphMenu(this, root, { content }, glassFill, ink, errorC, (ink and 0x00FFFFFF) or (0x26 shl 24), medium).also { it.show(moreBtn, R.drawable.ic_more, m) }
+    }
+
+    private fun mime() = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+    private fun uri() = FileProvider.getUriForFile(this, "$packageName.fp", file)
     private fun external() {
-        try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fp", file)
-            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
-            startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), name))
-        } catch (_: Exception) { Toast.makeText(this, "No app can open this file", Toast.LENGTH_SHORT).show() }
+        try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri(), mime()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), name)) }
+        catch (_: Exception) { Toast.makeText(this, "No app can open this file", Toast.LENGTH_SHORT).show() }
+    }
+    private fun share() {
+        try { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime()).putExtra(Intent.EXTRA_STREAM, uri()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), name)) }
+        catch (_: Exception) { Toast.makeText(this, "Can't share this file", Toast.LENGTH_SHORT).show() }
     }
 
     private fun <T> bg(job: () -> T, done: (T) -> Unit) {
@@ -205,33 +321,20 @@ class ViewerActivity : Activity() {
     }
 
     private fun fail(t: Throwable) {
+        fullBleedTitle()
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32.dp, 0, 32.dp, 0) }
-        col.addView(TextView(this).apply { text = "Can't preview this file"; textSize = 18f; setTextColor(ink); gravity = Gravity.CENTER })
-        col.addView(TextView(this).apply { text = (t.message ?: t.javaClass.simpleName).take(160); textSize = 13.5f; setTextColor(dim); gravity = Gravity.CENTER; setPadding(0, 8.dp, 0, 20.dp) })
+        col.addView(TextView(this).apply { text = "Can't preview this file"; textSize = 20f; typeface = bold; setTextColor(ink); gravity = Gravity.CENTER })
+        col.addView(TextView(this).apply { text = (t.message ?: t.javaClass.simpleName).take(160); textSize = 13.5f; setTextColor(dim); gravity = Gravity.CENTER; setPadding(0, 8.dp, 0, 22.dp) })
         col.addView(TextView(this).apply {
-            text = "Open with another app"; textSize = 15f; setTextColor(primary); gravity = Gravity.CENTER; setPadding(20.dp, 12.dp, 20.dp, 12.dp)
-            background = GradientDrawable().apply { setColor(ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
-            setOnClickListener { external() }
+            text = "Open with…"; textSize = 15f; typeface = medium; setTextColor(primary); gravity = Gravity.CENTER; setPadding(24.dp, 12.dp, 24.dp, 12.dp)
+            background = round(ColorUtils.setAlphaComponent(primary, 0x1F), 999); setOnClickListener { external() }; Feel.squish(this, 1.07f, 0.91f)
         })
         content.addView(col, FrameLayout.LayoutParams(-1, -1))
     }
 
-    /** A page-like rounded card in a scroller that starts below the glass bar and runs under it. */
-    private fun scrollCard(tv: TextView): View {
-        val card = FrameLayout(this).apply { background = GradientDrawable().apply { setColor(surface); cornerRadius = 22.dp.toFloat() } }
-        card.addView(tv, FrameLayout.LayoutParams(-1, -2))
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16.dp, topI + 68.dp, 16.dp, botI + 24.dp) }
-        col.addView(card, LinearLayout.LayoutParams(-1, -2))
-        return ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(col, ViewGroup.LayoutParams(-1, -2)) }
-    }
-
-    private fun body(mono: Boolean) = TextView(this).apply {
-        setTextColor(ink); setPadding(20.dp, 20.dp, 20.dp, 20.dp)
-        if (mono) { typeface = Typeface.MONOSPACE; textSize = 12.5f; setLineSpacing(2.dp.toFloat(), 1f) } else { textSize = 15.5f; setLineSpacing(3.dp.toFloat(), 1f) }
-    }
-
     // ---------- images ----------
     private fun showImage() = bg({ decodeImage(file.path) }) { bmp ->
+        fullBleedTitle()
         content.addView(ZoomImage(this).apply { setImageBitmap(bmp) }, FrameLayout.LayoutParams(-1, -1))
     }
 
@@ -259,24 +362,34 @@ class ViewerActivity : Activity() {
         Pdf(r, w, h)
     }) { d ->
         pdf = d.r
-        val sw = resources.displayMetrics.widthPixels
-        val rw = (sw * 1.6f).toInt()
+        fullBleedTitle()
+        val rw = (resources.displayMetrics.widthPixels * 1.6f).toInt()
         val cache = object : LruCache<Int, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) { override fun sizeOf(k: Int, v: Bitmap) = v.byteCount }
+        val lm = LinearLayoutManager(this)
         val rv = RecyclerView(this).apply {
-            layoutManager = LinearLayoutManager(context); clipToPadding = false; overScrollMode = View.OVER_SCROLL_NEVER
-            setPadding(0, topI + 64.dp, 0, botI + 16.dp); setItemViewCacheSize(2)
+            layoutManager = lm; clipToPadding = false; overScrollMode = View.OVER_SCROLL_NEVER
+            setPadding(0, topI + 64.dp, 0, botI + 90.dp); setItemViewCacheSize(2)
         }
+        val pageTv = TextView(this).apply { textSize = 15f; typeface = medium; setTextColor(ink); gravity = Gravity.CENTER; setPadding(22.dp, 0, 22.dp, 0) }
+        fun pageNow(): Int = max(0, (if (lm.findFirstCompletelyVisibleItemPosition() >= 0) lm.findFirstCompletelyVisibleItemPosition() else lm.findFirstVisibleItemPosition()))
+        pageTv.text = "1 / ${d.w.size}"
+        rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(v: RecyclerView, dx: Int, dy: Int) { pageTv.text = "${pageNow() + 1} / ${d.w.size}"; chrome(rv.canScrollVertically(-1), true) }
+        })
         rv.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount() = d.w.size
             override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
-                val iv = ImageView(p.context).apply { scaleType = ImageView.ScaleType.FIT_XY; setBackgroundColor(Color.WHITE) }
-                iv.layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(10.dp, 5.dp, 10.dp, 5.dp) }
+                val iv = ImageView(p.context).apply {
+                    scaleType = ImageView.ScaleType.FIT_XY; setBackgroundColor(Color.WHITE); clipToOutline = true
+                    outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, 12.dp.toFloat()) } }
+                }
+                iv.layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(14.dp, 6.dp, 14.dp, 6.dp) }
                 return object : RecyclerView.ViewHolder(iv) {}
             }
             override fun onBindViewHolder(vh: RecyclerView.ViewHolder, i: Int) {
                 val iv = vh.itemView as ImageView
                 val lp = iv.layoutParams as RecyclerView.LayoutParams
-                val pw = (rv.width - 20.dp).coerceAtLeast(1)
+                val pw = (rv.width - 28.dp).coerceAtLeast(1)
                 lp.height = (pw.toFloat() * d.h[i] / d.w[i]).toInt(); iv.layoutParams = lp
                 iv.tag = i
                 val hit = cache.get(i)
@@ -300,6 +413,7 @@ class ViewerActivity : Activity() {
             }
         }
         content.addView(ZoomFrame(this).apply { addView(rv, FrameLayout.LayoutParams(-1, -1)) }, FrameLayout.LayoutParams(-1, -1))
+        if (d.w.size > 1) dock(pageTv, -2, 48)
     }
 
     // ---------- text / markdown ----------
@@ -311,74 +425,110 @@ class ViewerActivity : Activity() {
         var t = String(buf, Charsets.UTF_8)
         if (name.endsWith(".json", true) && file.length() <= max) t = try { if (t.trimStart().startsWith("[")) org.json.JSONArray(t).toString(2) else org.json.JSONObject(t).toString(2) } catch (_: Throwable) { t }
         val cut = file.length() > max
-        val cols = Md.Cols(ink, dim, codeBg, primary)
-        val out: CharSequence = if (md) Md.render(t, cols) else t
+        val out: CharSequence = if (md) Md.render(t, Md.Cols(ink, dim, codeBg, primary)) else t
         Triple(out, cut, md || name.endsWith(".txt", true))
     }) { (text, cut, prose) ->
         val tv = body(!prose)
         if (text is Spanned) tv.movementMethod = LinkMovementMethod.getInstance() else tv.setTextIsSelectable(true)
-        tv.text = if (cut) SpannableStringBuilder(text).append("\n\n— File is larger than 1.5 MB, showing the beginning —") else text
-        content.addView(scrollCard(tv), FrameLayout.LayoutParams(-1, -1))
+        val shown: CharSequence = if (cut) SpannableStringBuilder(text).append("\n\n— File is larger than 1.5 MB, showing the beginning —") else text
+        tv.text = shown; plain = shown
+        page(card(tv))
     }
 
     // ---------- office ----------
     private fun showDocx() = bg({ Office.docx(file) }) { text ->
-        content.addView(scrollCard(body(false).apply { this.text = text; setTextIsSelectable(true) }), FrameLayout.LayoutParams(-1, -1))
+        plain = text
+        page(card(body(false).apply { this.text = text; setTextIsSelectable(true) }))
     }
 
     private fun showPptx() = bg({ Office.pptx(file) }) { slides ->
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16.dp, topI + 68.dp, 16.dp, botI + 24.dp) }
-        if (slides.isEmpty()) col.addView(TextView(this).apply { text = "No text found in this presentation"; setTextColor(dim); gravity = Gravity.CENTER; setPadding(0, 80.dp, 0, 0) })
+        val rows = ArrayList<View>()
+        if (slides.isEmpty()) rows += TextView(this).apply { text = "No text found in this presentation"; setTextColor(dim); gravity = Gravity.CENTER; setPadding(0, 60.dp, 0, 0) }
         slides.forEachIndexed { i, s ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(20.dp, 16.dp, 20.dp, 18.dp)
-                background = GradientDrawable().apply { setColor(surface); cornerRadius = 22.dp.toFloat() }
-            }
-            card.addView(TextView(this).apply { text = "SLIDE ${i + 1}"; textSize = 11.5f; setTextColor(dim); letterSpacing = 0.08f })
-            card.addView(TextView(this).apply { text = s.first; textSize = 19f; typeface = Typeface.DEFAULT_BOLD; setTextColor(ink); setPadding(0, 6.dp, 0, 0) })
-            if (s.second.isNotBlank()) card.addView(TextView(this).apply { text = s.second; textSize = 15f; setTextColor(ink); setLineSpacing(3.dp.toFloat(), 1f); setPadding(0, 10.dp, 0, 0) })
-            col.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 12.dp })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(16.dp, 16.dp, 18.dp, 16.dp) }
+            row.addView(TextView(this).apply {
+                text = "${i + 1}"; textSize = 15f; typeface = bold; setTextColor(primary); gravity = Gravity.CENTER
+                background = round(ColorUtils.setAlphaComponent(primary, if (night) 0x38 else 0x22), 12)
+            }, LinearLayout.LayoutParams(40.dp, 40.dp).apply { rightMargin = 14.dp })
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(this).apply { text = s.first; textSize = 16.5f; typeface = medium; setTextColor(ink) })
+            if (s.second.isNotBlank()) col.addView(TextView(this).apply { text = s.second; textSize = 14f; setTextColor(dim); setLineSpacing(2.dp.toFloat(), 1f); setPadding(0, 6.dp, 0, 0) })
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            rows += card(row)
         }
-        content.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(col, ViewGroup.LayoutParams(-1, -2)) }, FrameLayout.LayoutParams(-1, -1))
+        plain = slides.joinToString("\n\n") { it.first + "\n" + it.second }.trim().ifEmpty { null }
+        page(*rows.toTypedArray())
+        subTv?.text = meta("  ·  ${slides.size} slide" + if (slides.size == 1) "" else "s")
     }
 
     private fun showXlsx() = bg({ Office.xlsx(file) }) { sheets ->
         if (sheets.isEmpty()) { fail(IllegalStateException("Empty workbook")); return@bg }
         val tv = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 12.5f; setTextColor(ink); setPadding(18.dp, 16.dp, 18.dp, 16.dp); setTextIsSelectable(true) }
-        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(16.dp, 0, 16.dp, 8.dp) }
-        val chipViews = ArrayList<TextView>()
+        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tv) }
+        val chips = ArrayList<TextView>()
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 0, 8.dp, 0) }
         fun pick(i: Int) {
-            tv.text = Office.grid(sheets[i].second)
-            chipViews.forEachIndexed { j, c ->
-                c.setTextColor(if (j == i) primary else dim)
-                c.background = GradientDrawable().apply { setColor(if (j == i) chipBg else Color.TRANSPARENT); cornerRadius = 999f }
+            val g = Office.grid(sheets[i].second); tv.text = g; plain = g
+            chips.forEachIndexed { j, c ->
+                c.setTextColor(if (j == i) primary else ink); c.typeface = if (j == i) bold else medium
+                c.background = round(if (j == i) ColorUtils.setAlphaComponent(primary, 0x1F) else Color.TRANSPARENT, 999)
             }
         }
         sheets.forEachIndexed { i, s ->
-            val c = TextView(this).apply { text = s.first; textSize = 14f; setPadding(16.dp, 8.dp, 16.dp, 8.dp); setOnClickListener { pick(i) } }
-            chipViews += c; chips.addView(c, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = 6.dp })
+            val c = TextView(this).apply { text = s.first; textSize = 14f; gravity = Gravity.CENTER; setPadding(16.dp, 0, 16.dp, 0); setOnClickListener { pick(i) }; Feel.squish(this, 1.08f, 0.9f) }
+            chips += c; bar.addView(c, LinearLayout.LayoutParams(-2, 40.dp).apply { setMargins(2.dp, 0, 2.dp, 0) })
         }
-        val card = FrameLayout(this).apply { background = GradientDrawable().apply { setColor(surface); cornerRadius = 22.dp.toFloat() } }
-        card.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tv) })
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, topI + 64.dp, 0, botI + 24.dp) }
-        if (sheets.size > 1) col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
-        col.addView(card, LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 0) })
-        content.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(col, ViewGroup.LayoutParams(-1, -2)) }, FrameLayout.LayoutParams(-1, -1))
+        page(card(hs))
+        subTv?.text = meta("  ·  ${sheets.size} sheet" + if (sheets.size == 1) "" else "s")
+        if (sheets.size > 1) dock(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar, ViewGroup.LayoutParams(-2, -1)) }, -1, 60)
         pick(0)
     }
 
     // ---------- audio / video ----------
     private fun showMedia() {
+        val audio = isAudio()
         val vv = VideoView(this)
-        val mcz = MediaController(this)
-        vv.setMediaController(mcz)
         vv.setVideoPath(file.path)
-        vv.setOnPreparedListener { it.isLooping = false; vv.start() }
-        vv.setOnErrorListener { _, _, _ -> fail(IllegalStateException("This format isn't supported by the built-in player")); true }
-        val isAudio = name.substringAfterLast('.', "").lowercase() in setOf("mp3", "m4a", "aac", "wav", "ogg", "opus", "flac")
-        if (isAudio) content.addView(TextView(this).apply { text = "♪"; textSize = 96f; setTextColor(dim); gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
-        content.addView(vv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        vv.post { mcz.setAnchorView(vv) }
+        fullBleedTitle()
+        if (audio) {
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(32.dp, 0, 32.dp, 90.dp) }
+            col.addView(TextView(this).apply {
+                text = "♪"; textSize = 56f; typeface = bold; setTextColor(primary); gravity = Gravity.CENTER
+                background = round(ColorUtils.setAlphaComponent(primary, if (night) 0x38 else 0x22), 44)
+            }, LinearLayout.LayoutParams(150.dp, 150.dp))
+            col.addView(TextView(this).apply { text = name.substringBeforeLast('.', name); textSize = 22f; typeface = bold; setTextColor(ink); gravity = Gravity.CENTER; setPadding(0, 22.dp, 0, 0) })
+            col.addView(TextView(this).apply { text = meta(); textSize = 13.5f; setTextColor(dim); gravity = Gravity.CENTER; setPadding(0, 4.dp, 0, 0) })
+            content.addView(col, FrameLayout.LayoutParams(-1, -1))
+            content.addView(vv, FrameLayout.LayoutParams(1, 1))
+        } else content.addView(vv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+
+        val play = ImageView(this).apply { setImageResource(R.drawable.ic_pause); setColorFilter(ink); setPadding(14.dp, 14.dp, 14.dp, 14.dp); Feel.squish(this, 1.15f, 0.88f) }
+        val seek = SeekBar(this).apply {
+            progressTintList = ColorStateList.valueOf(primary); thumbTintList = ColorStateList.valueOf(primary)
+            progressBackgroundTintList = ColorStateList.valueOf((ink and 0x00FFFFFF) or (0x30 shl 24))
+        }
+        val time = TextView(this).apply { textSize = 13f; typeface = medium; setTextColor(dim); setPadding(0, 0, 18.dp, 0); minWidth = 44.dp }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(6.dp, 0, 6.dp, 0) }
+        bar.addView(play, LinearLayout.LayoutParams(52.dp, 52.dp)); bar.addView(seek, LinearLayout.LayoutParams(0, -2, 1f)); bar.addView(time)
+        dock(bar, -1, 64)
+        fun fmt(ms: Int): String { val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
+        var drag = false
+        val tick = object : Runnable {
+            override fun run() {
+                if (!drag) { seek.progress = vv.currentPosition; time.text = fmt(vv.currentPosition) }
+                play.setImageResource(if (vv.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+                ui.postDelayed(this, 250)
+            }
+        }
+        vv.setOnPreparedListener { seek.max = vv.duration; time.text = fmt(0); vv.start(); ui.post(tick) }
+        vv.setOnCompletionListener { play.setImageResource(R.drawable.ic_play); seek.progress = seek.max }
+        vv.setOnErrorListener { _, _, _ -> ui.removeCallbacksAndMessages(null); fail(IllegalStateException("This format isn't supported by the built-in player")); true }
+        play.setOnClickListener { if (vv.isPlaying) vv.pause() else { if (vv.currentPosition >= vv.duration - 300) vv.seekTo(0); vv.start() }; play.setImageResource(if (vv.isPlaying) R.drawable.ic_pause else R.drawable.ic_play) }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { if (user) time.text = fmt(p) }
+            override fun onStartTrackingTouch(s: SeekBar) { drag = true }
+            override fun onStopTrackingTouch(s: SeekBar) { drag = false; vv.seekTo(s.progress) }
+        })
     }
 }
 
