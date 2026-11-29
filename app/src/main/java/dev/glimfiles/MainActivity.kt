@@ -206,7 +206,7 @@ class MainActivity : AppCompatActivity() {
         Feel.speed = prefs.getFloat("speed", 1f)
         Feel.style = prefs.getInt("style", 0)
         Feel.sheetBlur = prefs.getBoolean("sheetBlur", true)
-        Feel.edgeBlur = prefs.getBoolean("edgeBlur", false)
+        Feel.edgeBlur = prefs.getBoolean("edgeBlur2", false)
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
         clearStaleFx()
@@ -334,11 +334,11 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(stage, FrameLayout.LayoutParams(-1, -1))
         // soft fades under the controls and above the floating bar (stands in for the progressive blur)
-        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB8 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
+        topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0x66 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
         topFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6)).apply { alpha = 0f; visibility = if (Feel.edgeBlur) View.VISIBLE else View.GONE }
         root.addView(topFade, root.indexOfChild(topScrim).let { if (it < 0) root.childCount else it }, FrameLayout.LayoutParams(-1, 120.dp, Gravity.TOP))
         root.addView(topScrim, FrameLayout.LayoutParams(-1, 100.dp, Gravity.TOP))
-        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0xB8 shl 24))) }
+        val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0x66 shl 24))) }
         bottomFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6), bottom = true).apply { visibility = if (Feel.edgeBlur) View.VISIBLE else View.GONE }
         root.addView(bottomFade, FrameLayout.LayoutParams(-1, 130.dp, Gravity.BOTTOM))
         root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
@@ -349,7 +349,7 @@ class MainActivity : AppCompatActivity() {
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
         bar.enableSlide(barRow, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         pill = View(this).apply {
-            background = GradientDrawable().apply { setColor(if (night) 0x2EFFFFFF else ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
+            background = GradientDrawable().apply { setColor(if (night) 0x1FFFFFFF else ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
             alpha = 0f
         }
         bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
@@ -806,7 +806,7 @@ class MainActivity : AppCompatActivity() {
             Feel.style = it; savePref { putInt("style", it) }; buildRows()
         }
         sw("Blur under bars", "Glass blur at the top and bottom edges", 0xFF64D2FF.toInt(), "", R.drawable.ic_image, Feel.edgeBlur) {
-            Feel.edgeBlur = !Feel.edgeBlur; savePref { putBoolean("edgeBlur", Feel.edgeBlur) }
+            Feel.edgeBlur = !Feel.edgeBlur; savePref { putBoolean("edgeBlur2", Feel.edgeBlur) }
             val v = if (Feel.edgeBlur) View.VISIBLE else View.GONE
             topFade.visibility = v; bottomFade.visibility = v; updateScrim(); buildRows()
         }
@@ -847,7 +847,7 @@ class MainActivity : AppCompatActivity() {
         Feel.userAnim = true; Feel.speed = 1f; Feel.style = 0; Feel.sheetBlur = true; Feel.edgeBlur = false
         topFade.visibility = View.GONE; bottomFade.visibility = View.GONE
         hidden = false; cols = false; grid = false; sort = "name"
-        savePref { remove("anim"); remove("speed"); remove("style"); remove("sheetBlur"); remove("edgeBlur"); remove("hidden"); remove("cols"); remove("grid"); remove("sort") }
+        savePref { remove("anim"); remove("speed"); remove("style"); remove("sheetBlur"); remove("edgeBlur"); remove("edgeBlur2"); remove("hidden"); remove("cols"); remove("grid"); remove("sort") }
         toast("Settings reset")
         if (prefs.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) != AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) {
             savePref { remove("theme") }; restoreCwd = cwd; AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
@@ -1439,6 +1439,6 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Properties", R.drawable.ic_info) { props(e) }
         m += MenuEntry("Delete", R.drawable.ic_delete, true) { confirmDelete(listOf(e.path)) }
         val unfocus = focusOn(row)
-        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, if (night) 0xB0 else 0xF4), if (night) 0x40FFFFFF else hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
+        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, if (night) 0xC8 else 0xF4), if (night) 0x26FFFFFF else hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
     }
 }
