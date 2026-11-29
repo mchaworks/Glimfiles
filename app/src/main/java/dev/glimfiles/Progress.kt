@@ -156,7 +156,7 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
     private var shown = false
     private val hideRun = Runnable {
         shown = false; animate().cancel()
-        animate().translationY(-80.dp.toFloat()).scaleX(.9f).scaleY(.9f).alpha(0f).setDuration(220).setInterpolator(Feel.outEase)
+        animate().translationY(60.dp.toFloat()).scaleX(.9f).scaleY(.9f).alpha(0f).setDuration(220).setInterpolator(Feel.outEase)
             .withEndAction { if (!shown) visibility = View.GONE }.start()
     }
 
@@ -186,7 +186,7 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
         glass.pulse(1500)
         if (shown) return
         shown = true; animate().cancel()
-        visibility = View.VISIBLE; translationY = -80.dp.toFloat(); scaleX = .72f; scaleY = .72f; alpha = 0f
+        visibility = View.VISIBLE; translationY = 60.dp.toFloat(); scaleX = .72f; scaleY = .72f; alpha = 0f
         animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
     }
 

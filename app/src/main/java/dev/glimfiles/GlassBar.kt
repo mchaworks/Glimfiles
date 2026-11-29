@@ -56,20 +56,20 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
         enablePressEffect = false
     }
     override fun onAttachedToWindow() { if (backdropSource == null) backdropSource = src(); super.onAttachedToWindow() }
-    override fun onDetachedFromWindow() { removeCallbacks(longRun); removeCallbacks(idle); enableDynamicBackground = false; super.onDetachedFromWindow() }
-    // ---- long press, then slide across the buttons (iOS 26 / ColorOS 17 dock) ----
+    override fun onDetachedFromWindow() { removeCallbacks(longRun); removeCallbacks(follow); removeCallbacks(idle); enableDynamicBackground = false; super.onDetachedFromWindow() }
+    // ---- long press, then slide the (single) active-tab bubble across the buttons (iOS 26 / ColorOS 17 dock) ----
     private var slideRow: ViewGroup? = null
-    private val hl = View(ctx).apply { alpha = 0f }
+    private var bubble: View? = null
     private var dragging = false
     private var cur: View? = null
     private var dx = 0f; private var dy = 0f
+    private var tgt = 0f                       // where the finger wants the bubble's centre
+    private var wasHidden = false
+    private var minX = 0f; private var maxX = 0f
     private val longRun = Runnable { beginDrag() }
 
-    fun enableSlide(row: ViewGroup, color: Int) {
-        slideRow = row
-        hl.background = GradientDrawable().apply { setColor(color); cornerRadius = 999f }
-        if (hl.parent == null) addView(hl, 0, FrameLayout.LayoutParams(1, 1))
-    }
+    /** [pill] is the grey active-tab bubble that already lives in this bar; the drag moves that same view, so there is only ever one. */
+    fun enableSlide(row: ViewGroup, pill: View) { slideRow = row; bubble = pill }
 
     private fun superDispatch(e: MotionEvent) = super.dispatchTouchEvent(e)
 
@@ -89,53 +89,77 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun beginDrag() {
-        val row = slideRow ?: return
-        if (row.childCount == 0) return
-        dragging = true
-        val now = SystemClock.uptimeMillis()
-        val c = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, dx, dy, 0)
-        superDispatch(c); c.recycle()
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        cur = null; track(dx, true)
+    /** Every frame the bubble eases toward the finger and stretches a little with its speed, so it moves like a drop of liquid. */
+    private val follow = object : Runnable {
+        override fun run() {
+            val p = bubble ?: return
+            if (!dragging) return
+            val d = (tgt - p.width / 2f) - p.translationX
+            p.translationX += d * 0.26f
+            val k = (abs(d) / (p.width * 2.2f)).coerceAtMost(.16f)
+            p.scaleX = 1.1f + k; p.scaleY = 1.1f - k * .25f
+            postOnAnimation(this)
+        }
     }
 
-    private fun track(x: Float, first: Boolean = false) {
-        val row = slideRow ?: return
+    private fun nearest(x: Float): View? {
+        val row = slideRow ?: return null
         var best: View? = null; var d = Float.MAX_VALUE
-        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        minX = Float.MAX_VALUE; maxX = -Float.MAX_VALUE
         for (i in 0 until row.childCount) {
             val c = row.getChildAt(i); val mid = row.left + c.left + c.width / 2f
             val m = abs(mid - x)
             if (m < d) { d = m; best = c }
             if (mid < minX) minX = mid; if (mid > maxX) maxX = mid
         }
-        val b = best ?: return
-        val lp = hl.layoutParams as FrameLayout.LayoutParams
-        val w = b.width; val h = height - 12.dp
-        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; hl.layoutParams = lp }
-        // the bubble is attached to the finger (clamped to the first / last button), like the iOS 26 tab bar
-        val tx = x.coerceIn(minX, maxX) - w / 2f
-        if (first) {
-            hl.animate().cancel()
-            hl.translationX = tx; hl.scaleX = .8f; hl.scaleY = .8f
-            hl.animate().alpha(1f).scaleX(1.1f).scaleY(1.1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
-        } else hl.translationX = tx
+        return best
+    }
+
+    private fun beginDrag() {
+        val row = slideRow ?: return; val p = bubble ?: return
+        if (row.childCount == 0) return
+        val b = nearest(dx) ?: return
+        dragging = true
+        val now = SystemClock.uptimeMillis()
+        val c = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, dx, dy, 0)
+        superDispatch(c); c.recycle()
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val lp = p.layoutParams as FrameLayout.LayoutParams
+        val w = b.width - 4.dp; val h = height - 12.dp
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; p.layoutParams = lp }
+        p.animate().cancel()
+        wasHidden = p.alpha < .5f
+        if (wasHidden) { p.translationX = row.left + b.left + b.width / 2f - w / 2f; p.scaleX = .8f; p.scaleY = .8f }
+        p.animate().alpha(1f).setDuration(120).start()
+        tgt = dx.coerceIn(minX, maxX)
+        cur = b
+        b.animate().cancel()
+        b.animate().scaleX(1.14f).scaleY(1.14f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        postOnAnimation(follow)
+    }
+
+    private fun track(x: Float) {
+        val b = nearest(x) ?: return
+        tgt = x.coerceIn(minX, maxX)
         if (b === cur) return
         cur?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(Feel.spring.settleMs)?.setInterpolator(Feel.spring)?.start()
         cur = b
-        if (!first) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         b.animate().cancel()
         b.animate().scaleX(1.14f).scaleY(1.14f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
     }
 
     private fun endDrag(up: Boolean) {
         val t = cur; cur = null
-        val row = slideRow
-        hl.animate().cancel()
-        // the bubble settles onto the chosen button, then melts away
-        if (t != null && row != null && up) hl.animate().translationX((row.left + t.left).toFloat()).scaleX(1f).scaleY(1f).alpha(0f).setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
-        else hl.animate().alpha(0f).setDuration(180).start()
+        val row = slideRow; val p = bubble
+        removeCallbacks(follow)
+        if (p != null && row != null && t != null) {
+            // the bubble glides onto the chosen button; if it was only borrowed (select / paste mode) it melts away afterwards
+            val tx = row.left + t.left + t.width / 2f - p.width / 2f
+            p.animate().cancel()
+            p.animate().translationX(tx).scaleX(1f).scaleY(1f).alpha(if (wasHidden) 0f else 1f)
+                .setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
+        }
         t?.let { it.animate().scaleX(1f).scaleY(1f).setDuration(Feel.spring.settleMs).setInterpolator(Feel.spring).start(); if (up) it.performClick() }
     }
 

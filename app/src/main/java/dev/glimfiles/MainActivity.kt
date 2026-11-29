@@ -396,12 +396,12 @@ class MainActivity : AppCompatActivity() {
         bar = GlassBar(this, { stage }, glassFill())
         barRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 0, 8.dp, 0) }
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
-        bar.enableSlide(barRow, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         pill = View(this).apply {
             background = GradientDrawable().apply { setColor(if (night) 0x1FFFFFFF else ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
             alpha = 0f
         }
         bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
+        bar.enableSlide(barRow, pill)
         bar.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
         bar.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
@@ -416,7 +416,7 @@ class MainActivity : AppCompatActivity() {
         glass += bar; glass += plus
 
         island = Island(this, { stage }, glassFill(), onSurface, primary, medium)
-        root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 110.dp })
+        root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 100.dp })
         setContentView(root)
         ensureFullBleed()
         root.post { ensureFullBleed() }
@@ -430,7 +430,7 @@ class MainActivity : AppCompatActivity() {
             (topBlur.layoutParams as FrameLayout.LayoutParams).height = s.top + 96.dp; topBlur.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
-            (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp + 44.dp + 10.dp; island.requestLayout()   // below the header buttons, not on top of them
+            (island.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp + 64.dp + 10.dp; island.requestLayout()   // floats just above the dock
             ins
         }
     }
