@@ -56,6 +56,7 @@ object Feel {
     var speed = 1f
     var style = 0                                   // 0 blur, 1 slide, 2 fade, 3 none
     var sheetBlur = true
+    var edgeBlur = false                            // glass blur bands under the top buttons and above the dock
     val OUT_MS: Long get() = (190 * speed).toLong()
     val IN_MS: Long get() = (300 * speed).toLong()
     val IN_DELAY_MS: Long get() = (70 * speed).toLong()
