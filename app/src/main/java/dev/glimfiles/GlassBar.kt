@@ -103,34 +103,39 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
     private fun track(x: Float, first: Boolean = false) {
         val row = slideRow ?: return
         var best: View? = null; var d = Float.MAX_VALUE
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
         for (i in 0 until row.childCount) {
-            val c = row.getChildAt(i); val m = abs(row.left + c.left + c.width / 2f - x)
+            val c = row.getChildAt(i); val mid = row.left + c.left + c.width / 2f
+            val m = abs(mid - x)
             if (m < d) { d = m; best = c }
+            if (mid < minX) minX = mid; if (mid > maxX) maxX = mid
         }
         val b = best ?: return
+        val lp = hl.layoutParams as FrameLayout.LayoutParams
+        val w = b.width; val h = height - 12.dp
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; hl.layoutParams = lp }
+        // the bubble is attached to the finger (clamped to the first / last button), like the iOS 26 tab bar
+        val tx = x.coerceIn(minX, maxX) - w / 2f
+        if (first) {
+            hl.animate().cancel()
+            hl.translationX = tx; hl.scaleX = .8f; hl.scaleY = .8f
+            hl.animate().alpha(1f).scaleX(1.1f).scaleY(1.1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        } else hl.translationX = tx
         if (b === cur) return
         cur?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(Feel.spring.settleMs)?.setInterpolator(Feel.spring)?.start()
         cur = b
         if (!first) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         b.animate().cancel()
         b.animate().scaleX(1.14f).scaleY(1.14f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
-        val lp = hl.layoutParams as FrameLayout.LayoutParams
-        val w = b.width; val h = height - 12.dp
-        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; hl.layoutParams = lp }
-        val tx = (row.left + b.left).toFloat()
-        hl.animate().cancel()
-        if (first) {
-            hl.translationX = tx; hl.scaleX = .8f; hl.scaleY = .8f
-            hl.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
-        } else {
-            hl.scaleX = 1.2f   // stretches while it travels, then settles
-            hl.animate().translationX(tx).scaleX(1f).alpha(1f).setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
-        }
     }
 
     private fun endDrag(up: Boolean) {
         val t = cur; cur = null
-        hl.animate().cancel(); hl.animate().alpha(0f).setDuration(180).start()
+        val row = slideRow
+        hl.animate().cancel()
+        // the bubble settles onto the chosen button, then melts away
+        if (t != null && row != null && up) hl.animate().translationX((row.left + t.left).toFloat()).scaleX(1f).scaleY(1f).alpha(0f).setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
+        else hl.animate().alpha(0f).setDuration(180).start()
         t?.let { it.animate().scaleX(1f).scaleY(1f).setDuration(Feel.spring.settleMs).setInterpolator(Feel.spring).start(); if (up) it.performClick() }
     }
 

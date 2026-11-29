@@ -255,7 +255,7 @@ class MainActivity : AppCompatActivity() {
             if (dirty) { fixed += "${v.javaClass.simpleName}(fit=${v.fitsSystemWindows},pt=${v.paddingTop},pb=${v.paddingBottom})"; v.fitsSystemWindows = false; v.setPadding(0, 0, 0, 0) }
             v = v.parent as? View
         }
-        if (fixed.isNotEmpty()) { toast("fullbleed: " + fixed.joinToString()); ViewCompat.requestApplyInsets(rootView) }
+        if (fixed.isNotEmpty()) ViewCompat.requestApplyInsets(rootView)   // silent: it used to toast its debug info on every launch
     }
 
     /** Blur / dim / ghost leftovers must never survive a (re)create: whatever the previous theme left on the window is wiped. */
@@ -416,7 +416,7 @@ class MainActivity : AppCompatActivity() {
         glass += bar; glass += plus
 
         island = Island(this, { stage }, glassFill(), onSurface, primary, medium)
-        root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 40.dp })
+        root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 110.dp })
         setContentView(root)
         ensureFullBleed()
         root.post { ensureFullBleed() }
@@ -430,7 +430,7 @@ class MainActivity : AppCompatActivity() {
             (topBlur.layoutParams as FrameLayout.LayoutParams).height = s.top + 96.dp; topBlur.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
-            (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp; island.requestLayout()
+            (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp + 44.dp + 10.dp; island.requestLayout()   // below the header buttons, not on top of them
             ins
         }
     }
