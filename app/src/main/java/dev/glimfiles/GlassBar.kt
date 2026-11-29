@@ -189,11 +189,24 @@ class TitleCapsule(ctx: Context, src: () -> View?, fill: Int, ink: Int, face: Ty
         setPadding(16.dp, 0, 16.dp, 0); includeFontPadding = false; visibility = View.GONE
     }
     val pill = GlassBar(ctx, src, fill)
+    /** The app mark that sits left of the name on Browse; the opening animation lands the splash logo exactly here. */
+    val logo = android.widget.ImageView(ctx).apply { setImageResource(R.drawable.ic_logo); visibility = View.GONE }
+    private var logoOn = false
+    fun setLogo(on: Boolean) {
+        if (logoOn == on) return
+        logoOn = on
+        logo.visibility = if (on) View.VISIBLE else View.GONE
+        label.setPadding(if (on) 8.dp else 16.dp, 0, 16.dp, 0)
+        fit()
+    }
     init {
         pill.isClickable = false
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
         col.addView(label, LinearLayout.LayoutParams(-1, -2)); col.addView(sub, LinearLayout.LayoutParams(-1, -2))
-        pill.addView(col, LayoutParams(-1, -1))
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        row.addView(logo, LinearLayout.LayoutParams(20.dp, 16.dp).apply { marginStart = 14.dp })
+        row.addView(col, LinearLayout.LayoutParams(-2, -2))
+        pill.addView(row, LayoutParams(-1, -1))
         pill.addView(GlowRing(ctx), LayoutParams(-1, -1))
         pill.alpha = 0f; pill.translationY = 6.dp.toFloat(); pill.scaleX = .92f; pill.scaleY = .92f
         addView(pill, LayoutParams(96.dp, 44.dp, Gravity.START or Gravity.CENTER_VERTICAL))
@@ -211,7 +224,8 @@ class TitleCapsule(ctx: Context, src: () -> View?, fill: Int, ink: Int, face: Ty
     private fun fit() {
         val t = label.text.toString()
         val max = if (width > 0) width else Resources.getSystem().displayMetrics.widthPixels - 220.dp
-        val avail = (maxOf(max, 64.dp) - 34.dp).toFloat()
+        val extra = if (logoOn) 26.dp else 0
+        val avail = (maxOf(max, 64.dp) - 34.dp - extra).toFloat()
         var sp = MAX_SP
         while (sp > MIN_SP) {
             label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
@@ -220,7 +234,7 @@ class TitleCapsule(ctx: Context, src: () -> View?, fill: Int, ink: Int, face: Ty
         }
         label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
         val sw = if (sub.visibility == View.VISIBLE) sub.paint.measureText(sub.text.toString()) else 0f
-        val w = (maxOf(label.paint.measureText(t), sw) + 34.dp).toInt()
+        val w = (maxOf(label.paint.measureText(t), sw) + 34.dp + extra).toInt()
         val nw = w.coerceIn(64.dp, maxOf(max, 64.dp))
         val lp = pill.layoutParams as LayoutParams
         if (lp.width != nw) { lp.width = nw; pill.layoutParams = lp }

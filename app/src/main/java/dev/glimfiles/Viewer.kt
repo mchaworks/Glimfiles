@@ -51,7 +51,6 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import android.widget.VideoView
 import android.widget.SeekBar
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
@@ -528,7 +527,7 @@ class ViewerActivity : Activity() {
     // ---------- audio / video ----------
     private fun showMedia() {
         val audio = isAudio()
-        val vv = VideoView(this)
+        val vv = TextureVideoView(this)
         vv.setVideoPath(file.path)
         fullBleedTitle()
         if (audio) {

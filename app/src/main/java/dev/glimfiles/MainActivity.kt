@@ -146,6 +146,8 @@ class MainActivity : AppCompatActivity() {
     private val selectedBg by lazy { mc(MR.attr.colorSecondaryContainer, 0xFFD0E4FF.toInt()) }
     private val primary by lazy { mc(MR.attr.colorPrimary, 0xFF4A4D55.toInt()) }
     private val errorC by lazy { mc(MR.attr.colorError, Color.RED) }
+    /** Press highlight of a list row: a soft rounded pill, never the square slab of the row itself. */
+    private val rowGlow by lazy { (onSurface and 0x00FFFFFF) or ((if (night) 0x1C else 0x12) shl 24) }
     private val hair by lazy { (onSurface and 0x00FFFFFF) or (0x1A shl 24) }
     private val medium: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD }
     private val bold: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD }
@@ -206,7 +208,7 @@ class MainActivity : AppCompatActivity() {
         splash.setOnExitAnimationListener { p ->
             val parts = mutableListOf<View>(topRow)
             for (i in 0 until minOf(list.childCount, 14)) parts += list.getChildAt(i)
-            Opening.play(p, parts)
+            Opening.play(p, parts, if (cwd == "") titleCap.logo else null)
             ui.postDelayed({ applyBars() }, 120); ui.postDelayed({ applyBars() }, 700)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -348,6 +350,7 @@ class MainActivity : AppCompatActivity() {
         selectWrap = glassPill(selectBtn, FrameLayout.LayoutParams(-2, -1, Gravity.CENTER)) { if (selectMode) endSelect() else { selectMode = true; refresh() } }
         titleCap = TitleCapsule(this, { stage }, glassFill(), onSurface, bold)
         inlineTitle = titleCap.label
+        titleCap.setLogo(true)
         glass += titleCap.pill
         topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
         topRow.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
@@ -755,6 +758,7 @@ class MainActivity : AppCompatActivity() {
         motion.swapText(sub, subT, BlurDir.UP)
         fade(backBtn, !home); fade(selectWrap, !home && cwd != "@settings")
         // title pill hugs the left edge; when the back button is hidden (Browse) it slides into the space the button leaves
+        titleCap.setLogo(home)
         titleCap.animate().translationX(if (home) -52.dp.toFloat() else 0f).setDuration(220).start()
         motion.swapText(selectBtn, if (selectMode) "Done" else "Select", BlurDir.UP)
         crumbScroll.visibility = if (home || virtual) View.GONE else View.VISIBLE
@@ -860,7 +864,7 @@ class MainActivity : AppCompatActivity() {
             addView(content, LayoutParams(-1, -2))
             div.setBackgroundColor(hair)
             addView(div, LayoutParams(-1, 1))
-            Feel.press(this, 0.985f)
+            Feel.glow(this, rowGlow)
         }
         var isEntry = false
         fun applySel(p0: Float) {
@@ -876,6 +880,7 @@ class MainActivity : AppCompatActivity() {
             val first = pos == 0 || !grouped(rows[pos - 1].kind)
             val last = pos == rows.lastIndex || !grouped(rows[pos + 1].kind)
             val e = r.e
+            Feel.clearGlow(this)
             val checked = e != null && e.path in sel
             val bg = (background as? GradientDrawable) ?: GradientDrawable().also { background = it }
             bg.setColor(if (checked) selectedBg else surface); bg.cornerRadii = radii[(if (first) 1 else 0) + (if (last) 2 else 0)]
@@ -1004,13 +1009,13 @@ class MainActivity : AppCompatActivity() {
             addView(content, LayoutParams(-1, -2))
             div.setBackgroundColor(hair)
             addView(div, LayoutParams(-1, 1).apply { marginStart = 72.dp })
-            Feel.press(this, 0.985f)
+            Feel.glow(this, rowGlow)
         }
         fun bind(pos: Int, r: Row) {
             val first = pos == 0 || !grouped(rows[pos - 1].kind)
             val last = pos == rows.lastIndex || !grouped(rows[pos + 1].kind)
             applyBg(this, first, last)
-            animate().cancel(); scaleX = 1f; scaleY = 1f      // a rebind right after the tap must not leave the row frozen at its pressed size
+            animate().cancel(); scaleX = 1f; scaleY = 1f; Feel.clearGlow(this)      // a rebind right after the tap must not leave the row frozen in its pressed look
             div.visibility = if (last) View.GONE else View.VISIBLE
             name.text = r.text; meta.text = r.sub; meta.visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE
             tileOf(icon, r)
@@ -1099,7 +1104,8 @@ class MainActivity : AppCompatActivity() {
         val unit = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurfaceVar); setPadding(6.dp, 0, 0, 0) }
         val used = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
         val total = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
-        val usage = UsageBar(context, primary, primary, (onSurface and 0x00FFFFFF) or (0x14 shl 24))
+        val usageFill = if (night) 0xFFF2F2F4.toInt() else 0xFF8E8E93.toInt()      // grey in light mode, white in dark mode
+        val usage = UsageBar(context, usageFill, usageFill, (onSurface and 0x00FFFFFF) or (0x14 shl 24))
         var key = ""
         init {
             orientation = VERTICAL
@@ -1975,7 +1981,7 @@ class MainActivity : AppCompatActivity() {
     private fun focusOn(row: View?): () -> Unit {
         val host = rootView.parent as? FrameLayout ?: return {}
         val animate = Feel.animationsOn(this)
-        row?.let { it.animate().cancel(); it.scaleX = 1f; it.scaleY = 1f }
+        row?.let { it.animate().cancel(); it.scaleX = 1f; it.scaleY = 1f; Feel.clearGlow(it) }
         val dim = View(this).apply { setBackgroundColor(Color.BLACK); alpha = 0f }
         host.addView(dim, FrameLayout.LayoutParams(-1, -1))
         var ghost: ImageView? = null
@@ -1988,6 +1994,9 @@ class MainActivity : AppCompatActivity() {
                 setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_XY
                 background = GradientDrawable().apply { setColor(surface); cornerRadius = 18.dp.toFloat() }
                 clipToOutline = true; elevation = 16.dp.toFloat()
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: android.graphics.Outline) { o.setRoundRect(0, 0, v.width, v.height, 18.dp.toFloat()) }
+                }
             }
             host.addView(ghost, FrameLayout.LayoutParams(row.width, row.height).apply { leftMargin = a[0] - h[0]; topMargin = a[1] - h[1] })
         }

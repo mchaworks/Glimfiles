@@ -7,6 +7,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -65,6 +70,27 @@ object Feel {
     const val SCALE_MIN = 0.90f; const val SHIFT_DP = 5f; const val MAX_BLUR_DP = 6f
 
     fun animationsOn(c: Context) = userAnim && Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+
+    /**
+     * Rounded press highlight for rows that sit flush inside a grouped card (their own shape has square corners, so scaling them
+     * looked like a square slab). A soft pill fades in under the finger instead, and the row itself never moves.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    fun glow(v: View, color: Int) {
+        val d = v.resources.displayMetrics.density
+        val g = PressGlow(color, 18f * d, 6f * d, 3f * d)
+        v.foreground = g
+        v.setTag(R.id.press_glow, g)
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> g.set(true, animationsOn(view.context))
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> g.set(false, animationsOn(view.context))
+            }
+            false
+        }
+    }
+    /** A popup can swallow the ACTION_UP, so whoever opens one resets the highlight by hand. */
+    fun clearGlow(v: View) { (v.getTag(R.id.press_glow) as? PressGlow)?.set(false, false) }
 
     /** Keycap press: quick shrink, spring back on release. Never consumes the touch. */
     @SuppressLint("ClickableViewAccessibility")
@@ -200,4 +226,31 @@ class Swapper(private val ctx: Context) {
             start()
         }
     }
+}
+
+/** Rounded, inset, fading highlight used by [Feel.glow]. */
+class PressGlow(private val color: Int, private val radius: Float, private val insetX: Float, private val insetY: Float) : Drawable() {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = RectF()
+    private var a = 0f
+    private var anim: ValueAnimator? = null
+    fun set(on: Boolean, animate: Boolean) {
+        anim?.cancel()
+        val to = if (on) 1f else 0f
+        if (!animate) { a = to; invalidateSelf(); return }
+        anim = ValueAnimator.ofFloat(a, to).apply {
+            duration = if (on) 90L else 240L
+            addUpdateListener { a = it.animatedValue as Float; invalidateSelf() }
+            start()
+        }
+    }
+    override fun draw(c: Canvas) {
+        if (a <= 0.001f) return
+        p.color = color; p.alpha = (((color ushr 24) and 0xFF) * a).toInt()
+        r.set(bounds); r.inset(insetX, insetY)
+        c.drawRoundRect(r, radius, radius, p)
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(cf: ColorFilter?) {}
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }

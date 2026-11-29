@@ -1,2 +1,3 @@
 <resources><item name="blur_fx_radius" type="id" />    <item name="rest_alpha" type="id" />
+    <item name="press_glow" type="id" />
 </resources>
