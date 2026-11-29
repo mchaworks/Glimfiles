@@ -14,5 +14,8 @@
         <item name="colorError">@color/g_error</item>
         <item name="colorOnPrimary">@color/g_on_primary</item>
         <item name="materialAlertDialogTheme">@style/GlimDialog</item>
+        <item name="bottomSheetDialogTheme">@style/GlimSheetDialog</item>
+        <item name="colorSurfaceContainerLow">@color/g_surface_container</item>
+        <item name="colorSurfaceContainerHighest">@color/g_surface_high</item>
     </style>
 </resources>
