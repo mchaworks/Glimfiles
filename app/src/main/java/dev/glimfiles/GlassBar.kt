@@ -159,7 +159,7 @@ class TitleCapsule(ctx: Context, src: () -> View?, fill: Int, ink: Int, face: Ty
         pill.addView(col, LayoutParams(-1, -1))
         pill.addView(GlowRing(ctx), LayoutParams(-1, -1))
         pill.alpha = 0f; pill.translationY = 6.dp.toFloat(); pill.scaleX = .92f; pill.scaleY = .92f
-        addView(pill, LayoutParams(96.dp, 44.dp, Gravity.CENTER))
+        addView(pill, LayoutParams(96.dp, 44.dp, Gravity.START or Gravity.CENTER_VERTICAL))
         label.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) { fit() }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}

@@ -53,6 +53,9 @@ private class Row(val kind: Int, val text: String = "", val sub: String = "", va
                   val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null, val glyph: String = "", val pin: String? = null,
                   val data: Any? = null, val icon: Int = 0, val pick: ((Int) -> Unit)? = null)
 
+/** One category tile on the home page (3 per row, kind 9). */
+private data class Tile(val id: String, val label: String, val color: Int, val icon: Int, val count: String?)
+
 /** State of a Settings-page switch row (6) and chip row (7); data classes so the list diff can tell when they changed. */
 private data class Sw(val on: Boolean)
 private data class Ch(val names: List<String>, val sel: Int)
@@ -609,21 +612,21 @@ class MainActivity : AppCompatActivity() {
         r += Row(3)
         if (cwd == "") {
             val st = try { StatFs(int).let { StorageInfo("Internal storage", it.totalBytes - it.availableBytes, it.totalBytes, int) } } catch (_: Exception) { null }
+            r += Row(8)
             if (st != null) r += Row(5, data = st)
-            r += Row(0, "Categories")
-            Cat.defs.forEach { d -> r += Row(1, d.label, color = tone(d.color), icon = d.icon, value = catCounts[d.id]?.toString(), act = { load("@" + d.id) }) }
-            r += Row(0, "Locations")
+            Cat.defs.chunked(3).forEachIndexed { i, ch -> r += Row(9, "tiles$i", data = ch.map { d -> Tile(d.id, d.label, tone(d.color), d.icon, catCounts[d.id]?.toString()) }) }
+            r += Row(0, "SOURCES")
             sdRoots().forEach { s -> r += Row(1, "SD card", free(s), color = tone(0xFFF59E0B.toInt()), act = { load(s) }) }
             r += Row(1, "Device root", "/", color = tone(0xFF8E8E93.toInt()), act = { load("/") })
             if (Fs.root) { r += Row(1, "Data", "/data", color = tone(0xFFEF4444.toInt()), act = { load("/data") }); r += Row(1, "System", "/system", color = tone(0xFFEF4444.toInt()), act = { load("/system") }) }
             val fav = listOf("Download", "DCIM", "Pictures", "Documents", "Music", "Movies").map { File(int, it).path }.filter { File(it).isDirectory }
             val pinned = pins().filter { File(it).isDirectory && it !in fav }
             if (fav.isNotEmpty() || pinned.isNotEmpty()) {
-                r += Row(0, "Favorites")
+                r += Row(0, "FAVORITES")
                 fav.forEach { p -> r += Row(1, File(p).name, p.removePrefix(int), color = folderColor(p), glyph = folderGlyph(p), act = { load(p) }) }
                 pinned.forEach { p -> r += Row(1, File(p).name, p.removePrefix(int), color = folderColor(p), glyph = folderGlyph(p), act = { load(p) }, pin = p) }
             }
-            r += Row(0, "Settings")
+            r += Row(0, "SETTINGS")
             r += Row(1, "Settings", "Animations, page style, theme and more", color = tone(0xFF8E8E93.toInt()), icon = R.drawable.ic_palette, act = { load("@settings") })
         } else if (cwd == "@settings") {
             settingsRows(r)
@@ -657,7 +660,7 @@ class MainActivity : AppCompatActivity() {
         override fun areItemsTheSame(o: Int, n: Int): Boolean {
             val a = old[o]; val b = new[n]
             if (a.kind != b.kind) return false
-            return if (a.e != null || b.e != null) a.e?.path == b.e?.path else if (a.kind == 0 || grouped(a.kind)) a.text == b.text else true
+            return if (a.e != null || b.e != null) a.e?.path == b.e?.path else if (a.kind == 0 || a.kind == 9 || grouped(a.kind)) a.text == b.text else true
         }
         override fun areContentsTheSame(o: Int, n: Int): Boolean {
             val a = old[o]; val b = new[n]
@@ -669,7 +672,7 @@ class MainActivity : AppCompatActivity() {
     private fun headerPad() = headerBox.setPadding(0, topInset + if (cwd == "") 28.dp else 60.dp, 0, 0)
 
     private fun titleText() = when {
-        cwd == "" -> "Browse"
+        cwd == "" -> "Glimfiles"
         selectMode -> if (sel.isEmpty()) "Select items" else "${sel.size} selected"
         virtual -> Cat.title(cwd.drop(1))
         else -> File(cwd).name.ifEmpty { "/" }
@@ -684,6 +687,8 @@ class MainActivity : AppCompatActivity() {
         sub.visibility = if (subT.isEmpty()) View.GONE else View.VISIBLE
         motion.swapText(sub, subT, BlurDir.UP)
         fade(backBtn, !home); fade(selectWrap, !home && cwd != "@settings")
+        // title pill hugs the left edge; when the back button is hidden (Browse) it slides into the space the button leaves
+        titleCap.animate().translationX(if (home) -52.dp.toFloat() else 0f).setDuration(220).start()
         motion.swapText(selectBtn, if (selectMode) "Done" else "Select", BlurDir.UP)
         crumbScroll.visibility = if (home || virtual) View.GONE else View.VISIBLE
         if (!home && !virtual) crumbsFor(cwd)
@@ -1056,6 +1061,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Home search field: a glass-rimmed capsule (same rim light as the floating buttons, but no live backdrop, so it costs nothing while scrolling). */
+    private inner class SearchBarRow : FrameLayout(this@MainActivity) {
+        init {
+            layoutParams = RecyclerView.LayoutParams(-1, 50.dp).apply { setMargins(16.dp, 6.dp, 16.dp, 6.dp) }
+            background = round(surface, 25)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(18.dp, 0, 18.dp, 0)
+                addView(ImageView(context).apply { setImageResource(R.drawable.ic_search); setColorFilter(onSurfaceVar) }, LinearLayout.LayoutParams(22.dp, 22.dp))
+                addView(TextView(context).apply { text = "Search"; textSize = 16f; setTextColor(onSurfaceVar) }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = 12.dp })
+            }, LayoutParams(-1, -1))
+            addView(GlowRing(context), LayoutParams(-1, -1))
+            setOnClickListener { searchTap() }; Feel.squish(this, 1.03f, 0.94f)
+        }
+    }
+
+    /** Three category tiles per row: tinted icon, name, item count. Same rim light and press spring as the glass controls; tiles rise in one after another. */
+    private inner class TilesRow : LinearLayout(this@MainActivity) {
+        private val cells = List(3) { Cell() }
+        private var played = false
+        private inner class Cell : FrameLayout(context) {
+            val ic = ImageView(context)
+            val nm = TextView(context).apply { textSize = 14.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; gravity = Gravity.CENTER; ellipsize = TextUtils.TruncateAt.END }
+            val ct = TextView(context).apply { textSize = 13f; setTextColor(onSurfaceVar); maxLines = 1; gravity = Gravity.CENTER }
+            init {
+                background = round(surface, 22)
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(6.dp, 16.dp, 6.dp, 14.dp)
+                    addView(ic, LinearLayout.LayoutParams(30.dp, 30.dp))
+                    addView(nm, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10.dp })
+                    addView(ct, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 2.dp })
+                }, LayoutParams(-1, -2))
+                addView(GlowRing(context).apply { radius = 22.dp.toFloat() }, LayoutParams(-1, -1))
+                Feel.squish(this, 1.05f, 0.93f)
+            }
+        }
+        init {
+            orientation = HORIZONTAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(12.dp, 4.dp, 12.dp, 4.dp) }
+            cells.forEach { addView(it, LayoutParams(0, -2, 1f).apply { setMargins(4.dp, 0, 4.dp, 0) }) }
+        }
+        fun bind(t: List<Tile>) {
+            cells.forEachIndexed { i, c ->
+                val d = t.getOrNull(i)
+                c.visibility = if (d == null) View.INVISIBLE else View.VISIBLE
+                if (d != null) {
+                    c.ic.setImageResource(d.icon); c.ic.setColorFilter(d.color); c.nm.text = d.label; c.ct.text = d.count ?: "–"
+                    c.setOnClickListener { load("@" + d.id) }
+                }
+            }
+            if (!played) {
+                played = true
+                if (Feel.animationsOn(context)) cells.forEachIndexed { i, c ->
+                    c.alpha = 0f; c.translationY = 14.dp.toFloat()
+                    c.animate().alpha(1f).translationY(0f).setStartDelay(60L * i).setDuration(320).setInterpolator(Feel.outEase).start()
+                }
+            }
+        }
+    }
+
     private inner class VH(v: View) : RecyclerView.ViewHolder(v)
     private inner class Adapter : RecyclerView.Adapter<VH>() {
         override fun getItemCount() = rows.size
@@ -1072,6 +1136,8 @@ class MainActivity : AppCompatActivity() {
             3 -> headerBox.also { (it.parent as? ViewGroup)?.removeView(it) }
             4 -> CellView()
             5 -> StorageCard()
+            8 -> SearchBarRow()
+            9 -> TilesRow()
             6 -> SwitchRow()
             7 -> ChipsRow()
             else -> RowView()
@@ -1080,6 +1146,7 @@ class MainActivity : AppCompatActivity() {
             val r = rows[i]
             when {
                 r.kind == 5 -> (h.itemView as StorageCard).bind(r.data as StorageInfo)
+                r.kind == 9 -> (h.itemView as TilesRow).bind(r.data as List<Tile>)
                 gridOn && r.kind == 1 -> (h.itemView as CellView).bind(r)
                 r.kind == 1 -> (h.itemView as RowView).bind(i, r)
                 r.kind == 6 -> (h.itemView as SwitchRow).bind(i, r)
