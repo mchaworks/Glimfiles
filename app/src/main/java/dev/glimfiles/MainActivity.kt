@@ -1106,9 +1106,9 @@ class MainActivity : AppCompatActivity() {
         val unit = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurfaceVar); setPadding(6.dp, 0, 0, 0) }
         val used = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
         val total = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
-        // accent gradient on a clearly darker track: a small used share (8%) used to be a grey nub on grey and was hard to read
-        val usageFrom = primary
-        val usageTo = ColorUtils.blendARGB(primary, 0xFFFFFFFF.toInt(), if (night) 0.18f else 0.30f)
+        // fixed blue, not the theme accent: on a wallpaper that gives a grey primary the bar went grey on grey again
+        val usageFrom = 0xFF2F7BFF.toInt()
+        val usageTo = if (night) 0xFF6FB1FF.toInt() else 0xFF5AA2FF.toInt()
         val usage = UsageBar(context, usageFrom, usageTo, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         var key = ""
         init {
