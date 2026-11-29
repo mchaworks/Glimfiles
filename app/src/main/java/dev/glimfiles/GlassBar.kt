@@ -132,18 +132,28 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
 class GlowRing(ctx: Context) : View(ctx) {
     private val night = isNight(ctx)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = if (night) 1f.dp else 1.2f.dp }
+    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f.dp }   // dark mode: the faint second edge that reads as glass thickness
     private val r = RectF()
     /** Corner radius in px; null = full capsule. A menu card must pass its own radius or the ring draws huge arcs across it. */
     var radius: Float? = null
         set(v) { if (field != v) { field = v; invalidate() } }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        // dark mode: a flat hairline, almost even all the way round (no bright corners, nothing glowing)
-        val cols = if (night) intArrayOf(0x2EFFFFFF, 0x1CFFFFFF, 0x1CFFFFFF, 0x26FFFFFF) else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
-        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, floatArrayOf(0f, .35f, .65f, 1f), Shader.TileMode.CLAMP)
+        val pos = floatArrayOf(0f, .35f, .65f, 1f)
+        // dark mode: flat, just a hint of light on the top-left and bottom-right edges, plus a barely-there inner edge for thickness
+        val cols = if (night) intArrayOf(0x4DFFFFFF, 0x1FFFFFFF, 0x1FFFFFFF, 0x3DFFFFFF) else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, pos, Shader.TileMode.CLAMP)
+        if (night) inner.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0x1AFFFFFF, 0x08FFFFFF, 0x08FFFFFF, 0x14FFFFFF), pos, Shader.TileMode.CLAMP)
     }
     override fun onDraw(c: Canvas) {
-        val i = p.strokeWidth / 2; r.set(i, i, width - i, height - i)
+        val i = p.strokeWidth / 2
         val rr = minOf(radius ?: (height / 2f), width / 2f, height / 2f) - i
+        if (night) {
+            val j = i + inner.strokeWidth + 0.5f.dp
+            r.set(j, j, width - j, height - j)
+            val ir = maxOf(rr - (j - i), 0f)
+            c.drawRoundRect(r, ir, ir, inner)
+        }
+        r.set(i, i, width - i, height - i)
         c.drawRoundRect(r, rr, rr, p)
     }
 }
