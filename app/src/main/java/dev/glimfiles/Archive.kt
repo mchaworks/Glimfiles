@@ -16,6 +16,7 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.sevenz.SevenZMethod
 import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.CompressorStreamFactory
@@ -454,7 +455,7 @@ object Archive {
                     if (test) { drain(o) { z.read(it).also { n -> if (n > 0) m.add(n) } }; continue }
                     val out = target(o, dest, e.name)
                     if (out == null) { m.skip(e.size); continue }
-                    write(o, out, if (e.hasLastModifiedDate()) e.lastModifiedDate.time else 0L) { b -> z.read(b).also { n -> if (n > 0) m.add(n) } }
+                    write(o, out, if (e.hasLastModifiedDate) e.lastModifiedDate.time else 0L) { b -> z.read(b).also { n -> if (n > 0) m.add(n) } }
                 }
             }
         } catch (e: IOException) { throw mapPw(e, pw) }
@@ -492,7 +493,7 @@ object Archive {
             for (n in ns) {
                 o.task?.check()
                 if (n.dir) { if (!test) mk(o, safe(dest, n.path)); continue }
-                val tick = { c: Int -> m.add(c); o.task?.check() }
+                val tick = { c: Int -> m.add(c); o.task?.check(); Unit }
                 if (test) { img.copy(raf, n, nullOut, tick); continue }
                 val out = target(o, dest, n.path)
                 if (out == null) { m.skip(n.size); continue }
@@ -514,7 +515,7 @@ object Archive {
                 if (out == null) null
                 else { mk(o, out.parentFile); if (!out.exists()) o.created += out; o.written += out; outs[e] = out; FileOutputStream(out) }
             }
-        }, { e -> outs[e]?.let { if (e.time > 0) it.setLastModified(e.time) } }) { c -> m.add(c); o.task?.check() }
+        }, { e -> outs[e]?.let { if (e.time > 0) it.setLastModified(e.time) } }) { c -> m.add(c); o.task?.check(); Unit }
     }
 
     // ---------------------------------------------------------------- create
