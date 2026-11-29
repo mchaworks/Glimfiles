@@ -267,3 +267,37 @@ class GlimSheet(private val ctx: Context, private val st: SheetStyle, private va
         }
     }
 }
+
+/**
+ * Wraps a sheet's content so a change of its height glides instead of jumping: the box grows / shrinks upward from the bottom
+ * edge (the sheet stays anchored to the screen bottom, the buttons don't move) and the new rows spring in inside it.
+ */
+class MorphBox(ctx: Context, private val content: View) : FrameLayout(ctx) {
+    private var va: ValueAnimator? = null
+    init { clipChildren = true; addView(content, LayoutParams(-1, -2, Gravity.BOTTOM)) }
+
+    /** Runs [change] (which swaps rows around inside the content) and animates the height from what it was to what it became. */
+    fun morph(animate: Boolean, change: () -> Unit) {
+        if (!animate || !Feel.animationsOn(context) || !isLaidOut || width == 0) { va?.cancel(); reset(); change(); return }
+        val from = height
+        va?.cancel()
+        change()
+        content.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val to = content.measuredHeight
+        if (to == from || from <= 0) { reset(); return }
+        setH(from)
+        va = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = (300 * Feel.speed).toLong(); interpolator = Feel.outEase
+            addUpdateListener { setH((from + (to - from) * it.animatedValue as Float).toInt()) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                var cancelled = false
+                override fun onAnimationCancel(a: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(a: android.animation.Animator) { if (!cancelled) reset() }
+            })
+            start()
+        }
+    }
+    private fun setH(h: Int) { val lp = layoutParams ?: return; lp.height = h; layoutParams = lp }
+    private fun reset() { val lp = layoutParams ?: return; if (lp.height != -2) { lp.height = -2; layoutParams = lp } }
+    override fun onDetachedFromWindow() { va?.cancel(); super.onDetachedFromWindow() }
+}

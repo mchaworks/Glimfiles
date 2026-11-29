@@ -63,6 +63,8 @@ private data class Sw(val on: Boolean)
 private data class Ch(val names: List<String>, val sel: Int)
 private class ANode(val norm: String, val orig: String, val dir: Boolean, val size: Long)
 private class AItem(val full: String, val dir: Boolean, val size: Long, val up: Boolean = false)
+private enum class BK { MAIN, TONAL, DANGER }
+private class Btn(val label: String, val kind: BK, val w: Float = 1f, val act: () -> Unit)
 /** Rows that share one rounded card: files / places (1), switches (6), chip pickers (7). */
 private fun grouped(kind: Int) = kind == 1 || kind == 6 || kind == 7
 /** Theme to come back to after a night-mode switch recreates the activity: the Settings page itself. */
@@ -306,12 +308,14 @@ class MainActivity : AppCompatActivity() {
     private var asked = false
     private fun askAccess() {
         if (asked) return; asked = true
-        MaterialAlertDialogBuilder(this).setTitle("Allow file access").setMessage("Glimfiles needs access to all files to browse and manage your storage.")
-            .setCancelable(false).setPositiveButton("Allow") { _, _ ->
+        sheetDialog("Allow file access", "Glimfiles needs access to all files to browse and manage your storage.", null, listOf(
+            Btn("Not now", BK.TONAL) { asked = false },
+            Btn("Allow", BK.MAIN, 1.4f) {
                 asked = false
                 if (Build.VERSION.SDK_INT >= 30) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
                 else requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
-            }.setNegativeButton("Not now") { _, _ -> asked = false }.show()
+            },
+        ), cancelable = false)
     }
     override fun onRequestPermissionsResult(r: Int, p: Array<out String>, g: IntArray) { super.onRequestPermissionsResult(r, p, g); if (cwd != "") load(cwd) }
 
@@ -432,8 +436,8 @@ class MainActivity : AppCompatActivity() {
         island = Island(this, { stage }, ColorUtils.setAlphaComponent(glassFill(), if (night) 0xB4 else 0xE6), onSurface, primary, medium)
         root.addView(island, FrameLayout.LayoutParams(minOf(320.dp, resources.displayMetrics.widthPixels - 56.dp), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 100.dp })   // fixed width, centred, balanced side margins
         island.setOnClickListener {
-            if (Jobs.any()) MaterialAlertDialogBuilder(this).setTitle("Cancel this operation?").setMessage("Files already written by it are removed.")
-                .setPositiveButton("Cancel it") { _, _ -> Jobs.cancelAll() }.setNegativeButton("Keep going", null).show()
+            if (Jobs.any()) sheetDialog("Cancel this operation?", "Files already written by it are removed.", null, listOf(
+                Btn("Keep going", BK.TONAL) {}, Btn("Cancel it", BK.DANGER, 1.4f) { Jobs.cancelAll() }))
         }
         setContentView(root)
         ensureFullBleed()
@@ -594,7 +598,7 @@ class MainActivity : AppCompatActivity() {
         if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start(); topFade.animate().alpha(if (on) 1f else 0f).setDuration(150).start(); topBlur.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
         if (on && Feel.edgeMode == 2) topBlur.pulse(500)
         val lm = list.layoutManager as LinearLayoutManager
-        val collapsed = lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
+        val collapsed = cwd == "" || lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
         if (inlineTitle.tag != collapsed) {
             inlineTitle.tag = collapsed; titleCap.setShown(collapsed)
         }
@@ -675,7 +679,6 @@ class MainActivity : AppCompatActivity() {
         r += Row(3)
         if (cwd == "") {
             val st = try { StatFs(int).let { StorageInfo("Internal storage", it.totalBytes - it.availableBytes, it.totalBytes, int) } } catch (_: Exception) { null }
-            r += Row(8)
             if (st != null) r += Row(5, data = st)
             Cat.defs.chunked(3).forEachIndexed { i, ch -> r += Row(9, "tiles$i", data = ch.map { d -> Tile(d.id, d.label, tone(d.color), d.icon, catCounts[d.id]?.toString()) }) }
             r += Row(0, "SOURCES")
@@ -732,7 +735,7 @@ class MainActivity : AppCompatActivity() {
         }
     }, false)
 
-    private fun headerPad() = headerBox.setPadding(0, topInset + if (cwd == "") 28.dp else 60.dp, 0, 0)
+    private fun headerPad() = headerBox.setPadding(0, topInset + if (cwd == "") 64.dp else 60.dp, 0, 0)
 
     private fun titleText() = when {
         cwd == "" -> "Glimfiles"
@@ -744,6 +747,7 @@ class MainActivity : AppCompatActivity() {
     private fun refresh(notify: Boolean = true) {
         val home = cwd == ""
         val title = titleText()
+        titleTv.visibility = if (home) View.GONE else View.VISIBLE      // Browse: just the pill, no big title
         motion.swapText(titleTv, title, navDir); motion.swapText(inlineTitle, title, BlurDir.UP)
         applyLayout(); headerPad()
         val subT = if (cwd == "@settings") "" else if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
@@ -1230,8 +1234,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun view(e: Entry) = async({ Fs.readable(e.path, cacheDir) }) { f ->
         val uri = FileProvider.getUriForFile(this, "$packageName.fp", f)
+        if (f.extension.equals("apk", true)) { installApk(uri); return@async }
         try { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), e.name)) }
         catch (_: Exception) { toast("No app can open this file") }
+    }
+
+    /** An APK goes straight to the system installer (a chooser hides it). Needs "install unknown apps" for Glimfiles; if it's off, the setting opens. */
+    private fun installApk(uri: android.net.Uri) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            choose("Allow installing apps", listOf(listOf(
+                SheetRow("Glimfiles needs permission to install apps before it can open an APK. Turn on \"Allow from this source\", then come back and open the file again.", R.drawable.ic_check, sub = "Permission needed"),
+                SheetRow("Open settings", R.drawable.ic_move) {
+                    try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName"))) } catch (_: Exception) { toast("Can't open settings") }
+                },
+            )))
+            return
+        }
+        try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+        catch (_: Exception) { toast("Can't install this file") }
     }
 
     private fun share(e: Entry) = async({ Fs.readable(e.path, cacheDir) }) { f ->
@@ -1336,9 +1356,11 @@ class MainActivity : AppCompatActivity() {
         var answer = Policy.CANCEL
         ui.post {
             if (isDestroyed || isFinishing) { latch.countDown(); return@post }
-            MaterialAlertDialogBuilder(this).setTitle("\"$name\" already exists")
-                .setItems(arrayOf("Replace all", "Keep both", "Skip existing", "Cancel")) { _, i -> answer = Policy.values()[i]; latch.countDown() }
-                .setCancelable(false).show()
+            fun pick(p: Policy) = { answer = p; latch.countDown() }
+            sheetDialog("\"$name\" already exists", "Choose what to do with the files that are already there.", null, listOf(
+                Btn("Replace all", BK.MAIN, act = pick(Policy.REPLACE)), Btn("Keep both", BK.TONAL, act = pick(Policy.RENAME)),
+                Btn("Skip existing", BK.TONAL, act = pick(Policy.SKIP)), Btn("Cancel", BK.TONAL, act = pick(Policy.CANCEL)),
+            ), cancelable = false, stack = true)
         }
         latch.await(10, java.util.concurrent.TimeUnit.MINUTES)
         return answer
@@ -1369,6 +1391,7 @@ class MainActivity : AppCompatActivity() {
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val holds = HashMap<View, () -> Unit>()
         lateinit var scroll: NestedScrollView
+        lateinit var host: MorphBox
         // same group card as every other sheet; tap opens, long-press marks
         val card = GlimSheet.group(this, listBox, tonal, onSurface, { scroll.canScrollVertically(1) || scroll.canScrollVertically(-1) }, { v -> holds[v]?.invoke() }) { act -> act() }
         scroll = object : NestedScrollView(this) {
@@ -1390,7 +1413,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         var shownRows: List<View> = emptyList()
-        fun rebuild(animate: Boolean = true, reset: Boolean = true) {
+        fun rebuild(animate: Boolean = true, reset: Boolean = true): Unit = host.morph(animate) {
             val kids = LinkedHashMap<String, AItem>()
             for (n in nodes) {
                 if (!n.norm.startsWith(cur) || n.norm == cur.trimEnd('/')) continue
@@ -1448,9 +1471,9 @@ class MainActivity : AppCompatActivity() {
             if (picked.isNotEmpty() && Archive.canEdit(e.name) && !e.path.startsWith(cacheDir.path)) {
                 val del = origs(picked)
                 rows += SheetRow("Delete ${picked.size} from archive", R.drawable.ic_delete, danger = true) {
-                    MaterialAlertDialogBuilder(this).setTitle("Delete from ${e.name}?").setMessage("This can't be undone.")
-                        .setPositiveButton("Delete") { _, _ -> busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw); Media.scan(File(e.path)) } }
-                        .setNegativeButton("Cancel", null).show()
+                    sheetDialog("Delete from ${e.name}?", "This can't be undone.", null, listOf(
+                        Btn("Cancel", BK.TONAL) {},
+                        Btn("Delete", BK.DANGER, 1.4f) { busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw); Media.scan(File(e.path)) } }))
                 }
             }
             choose(e.name, listOf(rows), "${list.size} items")
@@ -1469,8 +1492,9 @@ class MainActivity : AppCompatActivity() {
         box.addView(headBox)
         box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         box.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10.dp })
+        host = MorphBox(this, box)
         rebuild(false)
-        dlg = sheet.custom(box)
+        dlg = sheet.custom(host)
         GlimSheet.enter(this, listOf<View>(headBox) + shownRows + listOf(buttons))
     }
 
@@ -1508,17 +1532,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun askPassword(title: String, wrong: Boolean, ok: (String) -> Unit) {
         val et = field(EditText(this).apply { hint = "Password"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD })
-        val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
-        MaterialAlertDialogBuilder(this).setTitle(if (wrong) "Wrong password" else "Password required").setMessage(title).setView(box)
-            .setPositiveButton("OK") { _, _ -> ok(et.text.toString()) }.setNegativeButton("Cancel", null).show()
+        sheetDialog(if (wrong) "Wrong password" else "Password required", title, et, listOf(
+            Btn("Cancel", BK.TONAL) {}, Btn("OK", BK.MAIN, 1.4f) { ok(et.text.toString()) }), focus = et)
     }
 
     private fun askPath(t: String, init: String, ok: (String) -> Unit) {
         val et = field(EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) })
-        val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
-        MaterialAlertDialogBuilder(this).setTitle(t).setView(box).setPositiveButton("OK") { _, _ ->
+        sheetDialog(t, null, et, listOf(Btn("Cancel", BK.TONAL) {}, Btn("OK", BK.MAIN, 1.4f) {
             val s = et.text.toString().trim(); if (s.startsWith("/")) ok(s) else toast("Enter a full path")
-        }.setNegativeButton("Cancel", null).show()
+        }), focus = et)
     }
 
     /**
@@ -1550,6 +1572,7 @@ class MainActivity : AppCompatActivity() {
         val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(chipRow) }
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         lateinit var scroll: NestedScrollView
+        lateinit var host: MorphBox
         // same group card as every other sheet: one highlight glides from row to row under the finger, the pressed row squishes
         val card = GlimSheet.group(this, listBox, tonal, onSurface, { scroll.canScrollVertically(1) || scroll.canScrollVertically(-1) }) { act -> act() }
         scroll = object : NestedScrollView(this) {
@@ -1582,7 +1605,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         var shownRows: List<View> = emptyList()
-        fun render(animate: Boolean = true): Unit {
+        fun render(animate: Boolean = true): Unit = host.morph(animate) {
             where.text = "→  " + pretty(target())
             tick.visibility = if (inner) View.VISIBLE else View.INVISIBLE
             chipRow.removeAllViews()
@@ -1637,8 +1660,9 @@ class MainActivity : AppCompatActivity() {
         box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         box.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { setMargins(10.dp, 10.dp, 10.dp, 6.dp) })
         box.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
+        host = MorphBox(this, box)
         render(false)
-        dlg = sheet.custom(box)
+        dlg = sheet.custom(host)
         // entrance: header, chips, rows, then the toggle and buttons spring in one after another like the other sheets
         GlimSheet.enter(this, listOf<View>(headBox, chipScroll) + shownRows + listOf(toggle, buttons))
     }
@@ -1656,23 +1680,29 @@ class MainActivity : AppCompatActivity() {
         var si = 0
         val spl = chips(splits.map { it.first }, 0) { si = it }
         var fi = 0; var li = 2
-        val fmt = chips(fmts.map { it.label }, 0) { fi = it; val on = fmts[it].password; pw.visibility = if (on) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility }
+        var mh: MorphBox? = null
+        val fmt = chips(fmts.map { it.label }, 0) {
+            fi = it; val on = fmts[it].password
+            mh?.morph(true) { pw.visibility = if (on) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility }
+        }
         val lvl = chips(levels.map { it.first }, 2) { li = it }
         pw.visibility = if (fmts[0].password) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(24.dp, 8.dp, 24.dp, 0)
+            orientation = LinearLayout.VERTICAL
             addView(name); addView(label("Format")); addView(fmt); addView(label("Compression")); addView(lvl); addView(label("Split into parts")); addView(spl); addView(pwLabel); addView(pw, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
         }
-        MaterialAlertDialogBuilder(this).setTitle("Compress ${items.size} item${if (items.size == 1) "" else "s"}").setView(box)
-            .setPositiveButton("Compress") { _, _ ->
+        sheetDialog("Compress ${items.size} item${if (items.size == 1) "" else "s"}", null, box, listOf(
+            Btn("Cancel", BK.TONAL) {},
+            Btn("Compress", BK.MAIN, 1.4f) {
                 val n = name.text.toString().trim()
-                if (n.isEmpty() || n.contains('/')) { toast("Invalid name"); return@setPositiveButton }
+                if (n.isEmpty() || n.contains('/')) { toast("Invalid name"); return@Btn }
                 val f = fmts[fi]; val level = levels[li].second
                 val pass = if (f.password) pw.text.toString().ifEmpty { null } else null
                 val out = File(Fs.uniq(dir, n + f.ext))
                 if (selectMode) endSelect()
                 runJob("Compressing…", true) { task, prog -> Archive.compress(items, out, f, level, pass, prog, splits[si].second, task); Media.scanSet(out) }
-            }.setNegativeButton("Cancel", null).show()
+            },
+        ), onHost = { mh = it })
     }
 
     private fun paste() {
@@ -1685,9 +1715,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmDelete(items: List<String> = sel.toList()) {
-        MaterialAlertDialogBuilder(this).setTitle(if (items.size == 1) "Delete ${File(items[0]).name}?" else "Delete ${items.size} items?").setMessage("This can't be undone.")
-            .setPositiveButton("Delete") { _, _ -> selectMode = false; sel.clear(); busy("Deleting…") { items.forEach { Fs.delete(it) } } }.setNegativeButton("Cancel", null).show()
-            .getButton(AlertDialog.BUTTON_POSITIVE)?.apply { backgroundTintList = android.content.res.ColorStateList.valueOf(errorC); setTextColor(Color.WHITE) }
+        sheetDialog(if (items.size == 1) "Delete ${File(items[0]).name}?" else "Delete ${items.size} items?", "This can't be undone.", null, listOf(
+            Btn("Cancel", BK.TONAL) {},
+            Btn("Delete", BK.DANGER, 1.4f) { selectMode = false; sel.clear(); busy("Deleting…") { items.forEach { Fs.delete(it) } } },
+        ))
     }
 
     private fun moreMenu() {
@@ -1786,15 +1817,62 @@ class MainActivity : AppCompatActivity() {
     // ---- helpers ----
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
+    /**
+     * Every prompt of the app: the same floating sheet as the menus (title, optional message, optional body, pill buttons).
+     * The height morphs when the body changes ([onHost] hands out the MorphBox for that). [focus] pops the keyboard and Done confirms.
+     */
+    private fun sheetDialog(
+        title: String, message: String? = null, body: View? = null, buttons: List<Btn>,
+        cancelable: Boolean = true, stack: Boolean = false, focus: EditText? = null, onHost: ((MorphBox) -> Unit)? = null
+    ): android.app.Dialog {
+        var dlg: android.app.Dialog? = null
+        val headBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(16.dp, 8.dp, 16.dp, if (body == null) 8.dp else 12.dp)
+            addView(TextView(this@MainActivity).apply { text = title; textSize = 17.5f; typeface = bold; setTextColor(onSurface) })
+            if (message != null) addView(TextView(this@MainActivity).apply { text = message; textSize = 14.5f; typeface = medium; setTextColor(onSurfaceVar) }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = 6.dp })
+        }
+        var main: View? = null
+        val btnBox = LinearLayout(this).apply { orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL; setPadding(10.dp, 8.dp, 10.dp, 8.dp) }
+        buttons.forEachIndexed { i, b ->
+            val pill = TextView(this).apply {
+                text = b.label; textSize = 16f; typeface = if (b.kind == BK.TONAL) medium else bold; gravity = Gravity.CENTER; clipToOutline = true
+                setTextColor(when (b.kind) { BK.MAIN -> onPrimary; BK.DANGER -> Color.WHITE; else -> onSurface })
+                background = GradientDrawable().apply { setColor(when (b.kind) { BK.MAIN -> primary; BK.DANGER -> errorC; else -> tonal }); cornerRadius = 26.dp.toFloat() }
+                Feel.press(this, 0.96f)
+                setOnClickListener { dlg?.dismiss(); b.act() }
+            }
+            if (b.kind != BK.TONAL) main = pill
+            val lp = if (stack) LinearLayout.LayoutParams(-1, 52.dp).apply { if (i > 0) topMargin = 8.dp }
+                else LinearLayout.LayoutParams(0, 52.dp, b.w).apply { if (i > 0) marginStart = 10.dp }
+            btnBox.addView(pill, lp)
+        }
+        val bodyBox = body?.let { v -> FrameLayout(this).apply { setPadding(16.dp, 0, 16.dp, 4.dp); addView(v) } }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(headBox); if (bodyBox != null) box.addView(bodyBox); box.addView(btnBox)
+        val host = MorphBox(this, box)
+        onHost?.invoke(host)
+        val d = sheet.custom(host)
+        dlg = d
+        if (!cancelable) { d.setCancelable(false); d.setCanceledOnTouchOutside(false); d.behavior.isHideable = false; d.behavior.isDraggable = false }
+        if (focus != null) {
+            d.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            focus.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            focus.setOnEditorActionListener { _, a, _ -> if (a == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { main?.performClick(); true } else false }
+            focus.requestFocus()
+            focus.postDelayed({ (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(focus, 0) }, 250)
+        }
+        GlimSheet.enter(this, listOfNotNull<View>(headBox, bodyBox, btnBox))
+        return d
+    }
+
     /** The one action sheet: header (title, meta, optional file icon) + groups of rows. */
     private fun choose(t: String, groups: List<List<SheetRow>>, sub: String? = null, lead: View? = null) = sheet.show(t, sub, lead, groups)
 
     private fun ask(t: String, init: String, ok: (String) -> Unit) {
         val et = field(EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) })
-        val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
-        MaterialAlertDialogBuilder(this).setTitle(t).setView(box).setPositiveButton("OK") { _, _ ->
+        sheetDialog(t, null, et, listOf(Btn("Cancel", BK.TONAL) {}, Btn("OK", BK.MAIN, 1.4f) {
             val s = et.text.toString().trim(); if (s.isNotEmpty() && !s.contains('/')) ok(s) else toast("Invalid name")
-        }.setNegativeButton("Cancel", null).show()
+        }), focus = et)
     }
 
     private fun <T> async(job: () -> T, done: (T) -> Unit) = pool.execute {
