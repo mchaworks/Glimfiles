@@ -25,7 +25,8 @@ class TopFade(ctx: Context, private val src: () -> View?, tint: Int, private val
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val idle = Runnable { glass.enableDynamicBackground = false; invalidate() }
 
-    init { addView(glass, LayoutParams(-1, -1)) }
+    // the glass is a little bigger than the band so its 1dp rim (a bright line at the sides and the far edge) falls outside and is clipped
+    init { addView(glass, LayoutParams(-1, -1).apply { setMargins((-8).dp, if (bottom) 0 else (-8).dp, (-8).dp, if (bottom) (-8).dp else 0) }) }
 
     override fun onAttachedToWindow() { if (glass.backdropSource == null) glass.backdropSource = src(); super.onAttachedToWindow() }
     override fun onDetachedFromWindow() { removeCallbacks(idle); glass.enableDynamicBackground = false; super.onDetachedFromWindow() }

@@ -1,6 +1,7 @@
 package dev.glimfiles
 
 import android.content.Context
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.*
 import android.graphics.drawable.Drawable
@@ -118,7 +119,9 @@ class GlowRing(ctx: Context) : View(ctx) {
     var radius: Float? = null
         set(v) { if (field != v) { field = v; invalidate() } }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt()), floatArrayOf(0f, .35f, .65f, 1f), Shader.TileMode.CLAMP)
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val cols = if (night) intArrayOf(0x55FFFFFF, 0x0AFFFFFF, 0x0AFFFFFF, 0x40FFFFFF) else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, floatArrayOf(0f, .35f, .65f, 1f), Shader.TileMode.CLAMP)
     }
     override fun onDraw(c: Canvas) {
         val i = p.strokeWidth / 2; r.set(i, i, width - i, height - i)

@@ -321,11 +321,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(stage, FrameLayout.LayoutParams(-1, -1))
         // soft fades under the controls and above the floating bar (stands in for the progressive blur)
         topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB8 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
-        topFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6)).apply { alpha = 0f }
+        topFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6)).apply { alpha = 0f }
         root.addView(topFade, root.indexOfChild(topScrim).let { if (it < 0) root.childCount else it }, FrameLayout.LayoutParams(-1, 120.dp, Gravity.TOP))
         root.addView(topScrim, FrameLayout.LayoutParams(-1, 100.dp, Gravity.TOP))
         val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0xB8 shl 24))) }
-        bottomFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6), bottom = true)
+        bottomFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6), bottom = true)
         root.addView(bottomFade, FrameLayout.LayoutParams(-1, 130.dp, Gravity.BOTTOM))
         root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
         root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
