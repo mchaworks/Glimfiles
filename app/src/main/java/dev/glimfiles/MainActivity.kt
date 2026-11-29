@@ -403,6 +403,7 @@ class MainActivity : AppCompatActivity() {
         bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
         bar.enableSlide(barRow, pill)
         bar.onDragStart = { pillAnim?.cancel() }
+        barRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> realignPill() }
         bar.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
         bar.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
@@ -416,9 +417,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(plus, FrameLayout.LayoutParams(64.dp, 64.dp, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24.dp, 14.dp) })
         glass += bar; glass += plus
 
-        // near-opaque glass: list rows must never show through the progress capsule
-        island = Island(this, { stage }, ColorUtils.setAlphaComponent(glassFill(), if (night) 0xF0 else 0xFA), onSurface, primary, medium)
-        root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 100.dp })
+        island = Island(this, { stage }, ColorUtils.setAlphaComponent(glassFill(), if (night) 0xB4 else 0xE6), onSurface, primary, medium)
+        root.addView(island, FrameLayout.LayoutParams(minOf(320.dp, resources.displayMetrics.widthPixels - 56.dp), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 100.dp })   // fixed width, centred, balanced side margins
         setContentView(root)
         ensureFullBleed()
         root.post { ensureFullBleed() }
@@ -494,6 +494,16 @@ class MainActivity : AppCompatActivity() {
 
     /** The active-tab capsule: slides (and stretches a little) to the selected button. */
     private var pillAnim: android.animation.ValueAnimator? = null
+    private fun pillX(c: View) = (barRow.left + c.left + 2.dp).toFloat()
+
+    /** Keeps the bubble exactly on its tab when the bar itself is re-laid-out (the + button comes and goes, the row is rebuilt, ...). */
+    private fun realignPill() {
+        if (pillIdx < 0 || pillAnim?.isRunning == true || bar.isDragging) return
+        val c = barRow.getChildAt(pillIdx) ?: return
+        if (c.width == 0) return
+        val x = pillX(c)
+        if (kotlin.math.abs(pill.translationX - x) > 0.5f) pill.translationX = x
+    }
 
     private fun placePill(idx: Int) {
         if (idx < 0) { pillAnim?.cancel(); if (pillIdx >= 0) { pillIdx = -1; pill.animate().cancel(); pill.animate().alpha(0f).setDuration(140).start() }; return }
@@ -502,30 +512,40 @@ class MainActivity : AppCompatActivity() {
         barRow.post {
             val c = barRow.getChildAt(idx) ?: return@post
             if (c.width == 0 || pillIdx != idx) return@post
+            // refreshBar often runs twice for one tap; the second call used to snap the bubble to its final spot and kill the glide
+            if (!first && same && pillAnim?.isRunning == true) return@post
             val lp = pill.layoutParams as FrameLayout.LayoutParams
             val w = c.width - 4.dp; val h = bar.height - 12.dp
             if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; pill.layoutParams = lp }
-            val tx = (barRow.left + c.left + 2.dp).toFloat()
+            val tx = pillX(c)
             pillAnim?.cancel(); pill.animate().cancel()
             if (first || !Feel.animationsOn(this)) {
                 pill.translationX = tx; pill.scaleX = .8f; pill.scaleY = .8f
                 pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
             } else if (same) { pill.translationX = tx; pill.alpha = 1f; pill.scaleX = 1f; pill.scaleY = 1f
             } else {
-                // one continuous glide: the bubble eases across on a soft spring and stretches in the middle of the trip, then relaxes
+                // one continuous glide: soft spring, stretching mid-trip then relaxing. The target is re-read every frame, so a layout
+                // change during the trip (the + button sliding in or out) bends the path instead of ending off-target.
                 val from = pill.translationX; val dist = kotlin.math.abs(tx - from)
                 val stretch = (dist / (w * 2.5f)).coerceIn(0f, .2f)
                 pill.alpha = 1f
                 pillAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = (Feel.bubble.settleMs * 1.15f).toLong(); interpolator = android.view.animation.LinearInterpolator()
+                    var canceled = false
                     addUpdateListener {
                         val t = it.animatedFraction
-                        pill.translationX = from + (tx - from) * Feel.bubble.getInterpolation(t)
+                        val dest = barRow.getChildAt(idx)?.let { v -> pillX(v) } ?: tx
+                        pill.translationX = from + (dest - from) * Feel.bubble.getInterpolation(t)
                         val s = kotlin.math.sin(Math.PI * t.coerceIn(0f, 1f)).toFloat() * stretch
                         pill.scaleX = 1f + s; pill.scaleY = 1f - s * .35f
                     }
                     addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(a: android.animation.Animator) { pill.translationX = tx; pill.scaleX = 1f; pill.scaleY = 1f }
+                        override fun onAnimationCancel(a: android.animation.Animator) { canceled = true }
+                        override fun onAnimationEnd(a: android.animation.Animator) {
+                            if (canceled) return
+                            pill.scaleX = 1f; pill.scaleY = 1f
+                            barRow.getChildAt(idx)?.let { v -> pill.translationX = pillX(v) }
+                        }
                     })
                     start()
                 }

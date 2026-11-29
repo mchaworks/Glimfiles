@@ -144,11 +144,13 @@ class StateIcon(ctx: Context, private val accent: Int) : View(ctx) {
 }
 
 /**
- * Progress capsule that floats above the dock: state icon + label + percent over a Material 3 Expressive wavy bar.
- * It is a plain solid card (no glass layer, so nothing can render see-through or ghosted), and every show / finish / hide
- * is guarded by a generation counter so a cancelled animation can never leave it half faded or stuck on screen.
+ * Liquid-glass progress capsule that floats above the dock: state icon + label + percent over a Material 3 Expressive wavy bar.
+ * Its width is fixed (set by the owner, centred, with the same side margins as the dock), the glass keeps rendering for as long
+ * as the capsule is on screen (an idle glass layer is what used to look see-through / stale), and every show / finish / hide is
+ * guarded by a generation counter so a cancelled animation can never leave it half faded or stuck.
  */
-class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint: Int, ink: Int, accent: Int, face: Typeface) : FrameLayout(ctx) {
+class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, face: Typeface) : FrameLayout(ctx) {
+    private val glass = GlassBar(ctx, src, tint).apply { cornerRadius = 30.dp.toFloat() }
     private val icon = StateIcon(ctx, accent)
     private val label = TextView(ctx).apply { textSize = 15f; typeface = face; setTextColor(ink); maxLines = 1 }
     private val pct = TextView(ctx).apply { textSize = 14f; typeface = face; setTextColor(ink); alpha = 0f; fontFeatureSettings = "tnum" }
@@ -158,12 +160,8 @@ class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint:
     private val hideRun = Runnable { hideNow() }
 
     init {
-        val night = isNight(ctx)
-        background = android.graphics.drawable.GradientDrawable().apply {
-            setColor((tint and 0x00FFFFFF) or (0xFF shl 24)); cornerRadius = 28.dp.toFloat()
-            setStroke(1.dp, if (night) 0x26FFFFFF else 0x14000000)
-        }
-        elevation = 12.dp.toFloat()
+        addView(glass, LayoutParams(-1, -1))
+        addView(GlowRing(ctx).apply { radius = 30.dp.toFloat() }, LayoutParams(-1, -1))
         val row = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(icon, LinearLayout.LayoutParams(24.dp, 24.dp).apply { marginEnd = 12.dp })
@@ -171,11 +169,11 @@ class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint:
             addView(pct, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12.dp })
         }
         val col = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(20.dp, 14.dp, 20.dp, 14.dp); minimumWidth = 280.dp
+            orientation = LinearLayout.VERTICAL; setPadding(22.dp, 15.dp, 22.dp, 16.dp)
             addView(row, LinearLayout.LayoutParams(-1, -2))
             addView(bar, LinearLayout.LayoutParams(-1, 14.dp).apply { topMargin = 10.dp })
         }
-        addView(col, LayoutParams(-2, -2))
+        addView(col, LayoutParams(-1, -2))
         visibility = View.GONE; alpha = 0f
     }
 
@@ -184,6 +182,7 @@ class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint:
         removeCallbacks(hideRun)
         label.text = msg; pct.animate().cancel(); pct.alpha = 0f; pct.text = ""
         icon.reset(); bar.reset(determinate)
+        glass.pulse(120_000)                                // live backdrop for as long as it is up
         if (shown) return
         shown = true; gen++
         animate().cancel()
@@ -207,7 +206,7 @@ class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint:
         removeCallbacks(hideRun); postDelayed(hideRun, 1400)
         val g = ++gen
         animate().cancel()
-        animate().scaleX(1.05f).scaleY(1.05f).alpha(1f).translationY(0f).setDuration(110).setInterpolator(Feel.outEase).withEndAction {
+        animate().scaleX(1.04f).scaleY(1.04f).alpha(1f).translationY(0f).setDuration(110).setInterpolator(Feel.outEase).withEndAction {
             if (g == gen && shown) animate().scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
         }.start()
     }
@@ -217,6 +216,7 @@ class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint:
         if (!shown && visibility != View.VISIBLE) return
         shown = false
         val g = ++gen
+        glass.pulse(400)                                    // keeps rendering while it fades, then goes idle
         animate().cancel()
         animate().translationY(14.dp.toFloat()).scaleX(.94f).scaleY(.94f).alpha(0f).setDuration(200).setInterpolator(Feel.outEase)
             .withEndAction { if (g == gen) { visibility = View.GONE; alpha = 0f } }.start()

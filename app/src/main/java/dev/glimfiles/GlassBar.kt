@@ -62,6 +62,7 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
     private var slideRow: ViewGroup? = null
     private var bubble: View? = null
     private var dragging = false
+    val isDragging: Boolean get() = dragging
     private var cur: View? = null
     private var dx = 0f; private var dy = 0f
     private var tgt = 0f                       // where the finger wants the bubble's centre
