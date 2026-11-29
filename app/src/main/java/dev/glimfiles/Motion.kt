@@ -109,7 +109,7 @@ internal fun View.fx(s: Float, dir: BlurDir, sign: Int) {
 }
 
 /** Text version: the same, plus a real blur on Android 12+. */
-internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int) {
+internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int, strength: Float = 1f) {
     val c = s.coerceIn(0f, 1f); val k = 1f - c
     alpha = k * k
     val sc = 1f - (1f - Feel.SCALE_MIN) * c
@@ -117,7 +117,7 @@ internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int) {
     val d = -sign * Feel.SHIFT_DP * 1.5f * resources.displayMetrics.density * c
     translationX = dir.mx * d; translationY = dir.my * d
     if (Build.VERSION.SDK_INT >= 31) {
-        val r = round(Feel.MAX_BLUR_DP * resources.displayMetrics.density * c / 0.25f) * 0.25f
+        val r = round(Feel.MAX_BLUR_DP * strength * resources.displayMetrics.density * c / 0.25f) * 0.25f
         if ((getTag(R.id.blur_fx_radius) as? Float) != r) {
             setTag(R.id.blur_fx_radius, r)
             setRenderEffect(if (r > 0f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL) else null)
@@ -128,8 +128,8 @@ internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int) {
 /** Blur Replace for a block of UI (a snapshot of the old leaves, the new arrives) and for a label. */
 class Swapper(private val ctx: Context) {
     private var cleanup: (() -> Unit)? = null
-    private var textAnim: ValueAnimator? = null
-    private var lastText = 0L
+    private val textAnims = HashMap<TextView, ValueAnimator>()     // one per label, so title / subtitle / buttons can blur-replace together
+    private val lastTexts = HashMap<TextView, Long>()
     private var snap: Bitmap? = null
 
     fun swap(host: ViewGroup, dir: BlurDir, kids: () -> List<View>, change: () -> Unit) {
@@ -164,12 +164,12 @@ class Swapper(private val ctx: Context) {
 
     fun swapText(tv: TextView, text: String, dir: BlurDir) {
         if (tv.text.toString() == text) return
-        val now = SystemClock.uptimeMillis(); val rapid = now - lastText < 160; lastText = now
-        textAnim?.let { it.removeAllListeners(); it.cancel() }
+        val now = SystemClock.uptimeMillis(); val rapid = now - (lastTexts[tv] ?: 0L) < 160; lastTexts[tv] = now
+        textAnims.remove(tv)?.let { it.removeAllListeners(); it.cancel() }
         if (rapid || tv.width <= 0 || !Feel.animationsOn(ctx)) { tv.text = text; tv.blurFx(0f, dir, 1); return }
         val total = Feel.OUT_MS + Feel.IN_MS
         var swapped = false
-        textAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+        textAnims[tv] = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = total; interpolator = LinearInterpolator()
             addUpdateListener {
                 val ms = it.animatedFraction * total
@@ -179,7 +179,7 @@ class Swapper(private val ctx: Context) {
                     tv.blurFx(1f - Feel.inEase.getInterpolation(((ms - Feel.OUT_MS) / Feel.IN_MS).coerceIn(0f, 1f)), dir, 1)
                 }
             }
-            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(an: Animator) { tv.text = text; tv.blurFx(0f, dir, 1) } })
+            addListener(object : AnimatorListenerAdapter() { override fun onAnimationEnd(an: Animator) { tv.text = text; tv.blurFx(0f, dir, 1); textAnims.remove(tv) } })
             start()
         }
     }

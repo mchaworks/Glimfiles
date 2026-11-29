@@ -51,7 +51,9 @@ class MorphMenu(
         val card = GlassBar(ctx, src, tint).apply {
             blurAmount = 0.9f                                          // heavy blur: the storage card edge behind no longer reads as a line
             glassTint = (tint and 0x00FFFFFF) or (0xF2 shl 24)
+            bevelWidth = 10.dp.toFloat(); refractionHeight = 6.dp.toFloat(); dispersionStrength = 0f   // big card: strong lensing bends the edges behind it into curved lines
         }
+        val ring = GlowRing(ctx)
         val light = View(ctx).apply {
             background = GradientDrawable().apply { setColor(hl); cornerRadius = 20.dp.toFloat() }; alpha = 0f
         }
@@ -66,7 +68,7 @@ class MorphMenu(
             }.also { col.addView(it, LinearLayout.LayoutParams(-1, rowH)) }
         }
         card.addView(col, FrameLayout.LayoutParams(cardW, cardH))      // fixed size: the card reveals it, nothing re-wraps while it grows
-        card.addView(GlowRing(ctx), FrameLayout.LayoutParams(-1, -1))
+        card.addView(ring, FrameLayout.LayoutParams(-1, -1))
 
         // ---- geometry in root coordinates ----
         val a = IntArray(2); val r0 = IntArray(2)
@@ -105,7 +107,7 @@ class MorphMenu(
             l = mx - w / 2f; t = my - h / 2f
             rad = (ah / 2f + (radius - ah / 2f) * g).coerceIn(0f, min(w, h) / 2f)
             lp.leftMargin = l.toInt(); lp.topMargin = t.toInt(); lp.width = w.toInt(); lp.height = h.toInt()
-            card.cornerRadius = rad
+            card.cornerRadius = rad; ring.radius = rad
             card.layoutParams = lp; card.invalidateOutline()
 
             // the real button is covered by the blob (same glass, same icon): hide it after the first frame so nothing doubles up
@@ -122,8 +124,8 @@ class MorphMenu(
             val shift = if (right) w - cardW else 0f
             col.translationX = shift; light.translationX = shift
             rows.forEachIndexed { i, v ->
-                val s = ((g - 0.16f - i * 0.05f) / 0.40f).coerceIn(0f, 1f)
-                v.blurFx(1f - Feel.inEase.getInterpolation(s), BlurDir.UP, 1)
+                val s = ((g - 0.12f - i * 0.04f) / 0.50f).coerceIn(0f, 1f)
+                v.blurFx(1f - Feel.inEase.getInterpolation(s), BlurDir.UP, 1, 1.6f)
             }
         }
 

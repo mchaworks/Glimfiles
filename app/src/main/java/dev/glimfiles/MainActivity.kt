@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
     private val onSurface by lazy { mc(MR.attr.colorOnSurface, Color.WHITE) }
     private val onSurfaceVar by lazy { mc(MR.attr.colorOnSurfaceVariant, Color.GRAY) }
     private val selectedBg by lazy { mc(MR.attr.colorSecondaryContainer, 0xFFD0E4FF.toInt()) }
-    private val primary by lazy { mc(MR.attr.colorPrimary, 0xFF3B82F6.toInt()) }
+    private val primary by lazy { mc(MR.attr.colorPrimary, 0xFF4A4D55.toInt()) }
     private val errorC by lazy { mc(MR.attr.colorError, Color.RED) }
     private val hair by lazy { (onSurface and 0x00FFFFFF) or (0x1A shl 24) }
     private val medium: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD }
@@ -564,12 +564,13 @@ class MainActivity : AppCompatActivity() {
     private fun refresh(notify: Boolean = true) {
         val home = cwd == ""
         val title = titleText()
-        motion.swapText(titleTv, title, navDir); inlineTitle.text = title
+        motion.swapText(titleTv, title, navDir); motion.swapText(inlineTitle, title, BlurDir.UP)
         applyLayout(); headerPad()
-        sub.text = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
-        sub.visibility = if (sub.text.isEmpty()) View.GONE else View.VISIBLE
+        val subT = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
+        sub.visibility = if (subT.isEmpty()) View.GONE else View.VISIBLE
+        motion.swapText(sub, subT, BlurDir.UP)
         fade(backBtn, !home); fade(selectWrap, !home)
-        selectBtn.text = if (selectMode) "Done" else "Select"
+        motion.swapText(selectBtn, if (selectMode) "Done" else "Select", BlurDir.UP)
         crumbScroll.visibility = if (home || virtual) View.GONE else View.VISIBLE
         if (!home && !virtual) crumbsFor(cwd)
         if (selectMode != selShown) { selShown = selectMode; animSel(if (selectMode) 1f else 0f) }
@@ -627,7 +628,7 @@ class MainActivity : AppCompatActivity() {
         if (!sel.remove(e.path)) sel.add(e.path)
         val i = rows.indexOfFirst { it.e?.path == e.path }
         if (i >= 0) adapter.notifyItemChanged(i, 1)
-        val t = titleText(); motion.swapText(titleTv, t, navDir); inlineTitle.text = t
+        val t = titleText(); motion.swapText(titleTv, t, navDir); motion.swapText(inlineTitle, t, BlurDir.UP)
     }
     private fun size(b: Long): String {
         if (b < 1024) return "$b B"

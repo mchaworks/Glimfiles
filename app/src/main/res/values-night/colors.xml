@@ -1,0 +1,11 @@
+<resources>
+    <color name="g_primary">#A3A6AE</color>
+    <color name="g_secondary_container">#3A3B40</color>
+    <color name="g_surface">#1C1C1E</color>
+    <color name="g_surface_container">#232326</color>
+    <color name="g_surface_high">#2C2C2E</color>
+    <color name="g_surface_lowest">#0E0E10</color>
+    <color name="g_on_surface">#F2F2F4</color>
+    <color name="g_on_surface_var">#9A9CA3</color>
+    <color name="g_error">#FF6B63</color>
+</resources>

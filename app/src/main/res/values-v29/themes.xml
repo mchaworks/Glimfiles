@@ -1,9 +1,18 @@
 <resources>
-    <style name="Theme.Glimfiles" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+    <style name="Theme.Glimfiles" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:fontFamily">@font/google_sans_rounded</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:enforceStatusBarContrast">false</item>
+        <item name="colorPrimary">@color/g_primary</item>
+        <item name="colorSecondaryContainer">@color/g_secondary_container</item>
+        <item name="colorSurface">@color/g_surface</item>
+        <item name="colorSurfaceContainer">@color/g_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/g_surface_high</item>
+        <item name="colorSurfaceContainerLowest">@color/g_surface_lowest</item>
+        <item name="colorOnSurface">@color/g_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/g_on_surface_var</item>
+        <item name="colorError">@color/g_error</item>
     </style>
 </resources>

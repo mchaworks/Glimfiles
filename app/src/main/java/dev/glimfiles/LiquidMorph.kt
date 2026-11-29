@@ -26,10 +26,10 @@ object LiquidMorph {
     const val CLOSE_VELOCITY_HINT = -1.4f
     // Two springs, one per axis (Apple's menus are .spring(bounce ~0.25-0.4) at ~0.35 s; zeta = 1 - bounce).
     // Height is a little softer than width so it lags and overshoots more: that is the organic drop-like stretch.
-    const val OPEN_X_K = 420f;  const val OPEN_X_D = 25f     // omega 20.5, zeta 0.61: first reaches the menu at ~0.2 s, ~9 % overshoot, calm by ~0.35 s
-    const val OPEN_Y_K = 330f;  const val OPEN_Y_D = 20f     // omega 18.2, zeta 0.55: a bit slower and bouncier
-    const val CLOSE_X_K = 520f; const val CLOSE_X_D = 31f    // closing is quicker and tighter
-    const val CLOSE_Y_K = 450f; const val CLOSE_Y_D = 27f
+    const val OPEN_X_K = 480f;  const val OPEN_X_D = 31f     // omega 20.5, zeta 0.61: first reaches the menu at ~0.2 s, ~9 % overshoot, calm by ~0.35 s
+    const val OPEN_Y_K = 400f;  const val OPEN_Y_D = 26f     // omega 18.2, zeta 0.55: a bit slower and bouncier
+    const val CLOSE_X_K = 560f; const val CLOSE_X_D = 36f    // closing is quicker and tighter
+    const val CLOSE_Y_K = 500f; const val CLOSE_Y_D = 33f
     const val ANCHOR_FADE = 0.4f        // anchor is gone once raw reaches this
     const val BACK_AMPLITUDE = 1.15f    // mild pull (original 2.5)
     const val NECK_GAIN = 110f          // neck = |pathT - sizeT| * gain, clamped to 0..NECK_MAX_DP

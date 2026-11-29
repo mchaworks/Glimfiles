@@ -114,10 +114,17 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
 class GlowRing(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f.dp }
     private val r = RectF()
+    /** Corner radius in px; null = full capsule. A menu card must pass its own radius or the ring draws huge arcs across it. */
+    var radius: Float? = null
+        set(v) { if (field != v) { field = v; invalidate() } }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt()), floatArrayOf(0f, .35f, .65f, 1f), Shader.TileMode.CLAMP)
     }
-    override fun onDraw(c: Canvas) { val i = p.strokeWidth / 2; r.set(i, i, width - i, height - i); c.drawRoundRect(r, height / 2f, height / 2f, p) }
+    override fun onDraw(c: Canvas) {
+        val i = p.strokeWidth / 2; r.set(i, i, width - i, height - i)
+        val rr = minOf(radius ?: (height / 2f), width / 2f, height / 2f) - i
+        c.drawRoundRect(r, rr, rr, p)
+    }
 }
 
 /** Selection circle shown in front of rows in Select mode (iOS style). */
