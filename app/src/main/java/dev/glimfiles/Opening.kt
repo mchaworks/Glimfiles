@@ -5,8 +5,10 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 import androidx.core.splashscreen.SplashScreenViewProvider
 
@@ -21,10 +23,17 @@ object Opening {
     const val MAX_MS = 2500L
     /** Must match the group scale in drawable/ic_splash.xml; the logo bars are 60.48 of the 108 viewport wide. */
     private const val SPLASH_SCALE = 0.70f
-    /** Shoots off fast (about 70% of the way in the first quarter of the time), then brakes hard and settles: no overshoot. */
-    private val glide = PathInterpolator(0.08f, 0.82f, 0.17f, 1f)
+    /** Flight of the logo into the pill. About as long as Mochy's, so the arc and the blur are actually readable. */
+    private const val FLY_MS = 640L
+    /**
+     * Mochy's mark does not travel in a straight line: it swings sideways first (x leads, with a hair of overshoot) and only then climbs
+     * (y lags), which draws an arc. Two different curves for the two axes give exactly that.
+     */
+    private val flyX = SpringInterpolator(0.74f, 10.5f)
+    private val flyY = PathInterpolator(0.40f, 0f, 0.15f, 1f)
+    private val flyS = PathInterpolator(0.30f, 0f, 0.10f, 1f)
 
-    fun play(p: SplashScreenViewProvider, content: List<View>, logo: View? = null) {
+    fun play(p: SplashScreenViewProvider, content: List<View>, logo: View? = null, pill: View? = null) {
         if (!Feel.animationsOn(p.view.context)) { p.remove(); return }
         val icon = p.iconView
         val fly = logo != null && logo.isAttachedToWindow && logo.width > 0 && icon.width > 0
@@ -44,7 +53,7 @@ object Opening {
             logo?.alpha = 1f
         }, 1400)
 
-        if (fly) { flyInto(p, logo!!); return }
+        if (fly) { flyInto(p, logo!!, pill); return }
 
         // logo: blur + swell + fade
         var last = -1f
@@ -64,8 +73,16 @@ object Opening {
         p.view.animate().alpha(0f).setStartDelay(140).setDuration(280).setInterpolator(Feel.outEase).withEndAction { p.remove() }.start()
     }
 
-    /** The splash logo shrinks to the size of [logo] and glides onto it while the splash background fades out underneath. */
-    private fun flyInto(p: SplashScreenViewProvider, logo: View) {
+    /**
+     * The splash logo shrinks to the size of [logo] and swings onto it along an arc while the splash background fades out underneath.
+     * While it moves it is blurred along its own velocity (a real motion blur: wide on the axis it travels fastest on, sharp again when it
+     * lands) and goes a little see-through, like Mochy's opening.
+     *
+     * [pill] is the capsule the real mark lives in. It starts at scale .92 / 6dp low and normally eases to rest *after* the flight, which made
+     * the real mark sit ~6dp off from where the splash mark landed (a visible jump). Here it is put at rest first, so the target never moves,
+     * and it fades in while the mark is still on its way.
+     */
+    private fun flyInto(p: SplashScreenViewProvider, logo: View, pill: View?) {
         val icon = p.iconView
         val w = icon.width.toFloat()
         val cy = w * 56.7f / 108f                                   // the bars are centred on y = 56.7 of the 108 viewport
@@ -75,27 +92,57 @@ object Opening {
         val sx = at[0] + w / 2f; val sy = at[1] + cy
         val bg = p.view.background?.mutate()
         val loc = IntArray(2)
-        var lastBlur = -1f
+        val dp = 1.dp.toFloat()
+
+        if (pill != null) {
+            pill.animate().cancel()
+            pill.scaleX = 1f; pill.scaleY = 1f; pill.translationY = 0f      // its resting pose: the target stays put
+            pill.animate().alpha(1f).setStartDelay(260).setDuration(240).setInterpolator(Feel.outEase).start()
+        }
+
+        var px = sx; var py = sy; var pt = 0L
+        var lastRx = -1f; var lastRy = -1f
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 720; interpolator = glide
+            duration = FLY_MS; interpolator = LinearInterpolator()
             addUpdateListener {
-                val k = it.animatedValue as Float
-                logo.getLocationInWindow(loc)                       // read every frame: the pill itself is still arriving
+                val t = it.animatedFraction
+                logo.getLocationInWindow(loc)                       // read every frame: the pill itself may still be arriving
                 val tx = loc[0] + logo.width / 2f; val ty = loc[1] + logo.height / 2f
-                val sc = 1f + (logo.width / srcW - 1f) * k
-                icon.scaleX = sc; icon.scaleY = sc; icon.translationX = (tx - sx) * k; icon.translationY = (ty - sy) * k
-                // same feel as Mochy's opening: the mark goes soft and a little see-through in flight, then sharpens as it lands
-                val bell = sin(PI * k).toFloat()
-                icon.alpha = 1f - 0.3f * bell
+                val x = sx + (tx - sx) * flyX.getInterpolation(t)
+                val y = sy + (ty - sy) * flyY.getInterpolation(t)
+                val sc = 1f + (logo.width / srcW - 1f) * flyS.getInterpolation(t)
+                icon.scaleX = sc; icon.scaleY = sc; icon.translationX = x - sx; icon.translationY = y - sy
+
+                // speed in dp per 60 Hz frame, per axis
+                val now = it.currentPlayTime
+                val dt = (now - pt).coerceAtLeast(1L)
+                val vx = abs(x - px) / dt * 16.7f / dp; val vy = abs(y - py) / dt * 16.7f / dp
+                px = x; py = y; pt = now
+
+                val bell = sin(PI * t).toFloat()
+                icon.alpha = 1f - 0.35f * bell
                 if (Build.VERSION.SDK_INT >= 31) {
-                    val r = (9.dp * bell / 2f).toInt() * 2f
-                    if (r != lastBlur) { lastBlur = r; icon.setRenderEffect(if (r > 0.5f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP) else null) }
+                    // motion blur: stretched along whichever axis it is moving on, plus a soft base so it reads as "in flight"
+                    val rx = ((vx * 0.55f).coerceAtMost(13f) + 2.5f * bell) * dp
+                    val ry = ((vy * 0.55f).coerceAtMost(13f) + 2.5f * bell) * dp
+                    val qx = (rx / 0.5f).toInt() * 0.5f; val qy = (ry / 0.5f).toInt() * 0.5f
+                    if (qx != lastRx || qy != lastRy) {
+                        lastRx = qx; lastRy = qy
+                        icon.setRenderEffect(if (qx > 0.5f || qy > 0.5f) RenderEffect.createBlurEffect(maxOf(qx, 0.01f), maxOf(qy, 0.01f), Shader.TileMode.DECAL) else null)
+                    }
                 }
-                val f = (k / 0.6f).coerceIn(0f, 1f)                  // background dissolves over the first part of the flight
+                // background dissolves over the first half of the flight
+                val f = flyS.getInterpolation((t / 0.55f).coerceIn(0f, 1f))
                 if (bg != null) bg.alpha = ((1f - f) * 255).toInt() else p.view.alpha = 1f - f
+                // hand over to the real mark in the last stretch: both are at the same spot, so there is no pop
+                logo.alpha = ((t - 0.86f) / 0.14f).coerceIn(0f, 1f)
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: android.animation.Animator) { logo.alpha = 1f; p.remove() }
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    logo.alpha = 1f
+                    if (Build.VERSION.SDK_INT >= 31) icon.setRenderEffect(null)
+                    p.remove()
+                }
             })
             start()
         }

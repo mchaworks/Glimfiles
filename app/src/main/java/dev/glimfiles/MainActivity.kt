@@ -208,7 +208,9 @@ class MainActivity : AppCompatActivity() {
         splash.setOnExitAnimationListener { p ->
             val parts = mutableListOf<View>(topRow)
             for (i in 0 until minOf(list.childCount, 14)) parts += list.getChildAt(i)
-            Opening.play(p, parts, if (cwd == "") titleCap.logo else null)
+            val home = cwd == ""
+            if (home) { titleCap.animate().cancel(); titleCap.translationX = -52.dp.toFloat() }     // the pill's resting spot: the logo lands where it stays
+            Opening.play(p, parts, if (home) titleCap.logo else null, if (home) titleCap.pill else null)
             ui.postDelayed({ applyBars() }, 120); ui.postDelayed({ applyBars() }, 700)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
