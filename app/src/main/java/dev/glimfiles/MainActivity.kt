@@ -1106,9 +1106,10 @@ class MainActivity : AppCompatActivity() {
         val unit = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurfaceVar); setPadding(6.dp, 0, 0, 0) }
         val used = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
         val total = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
-        // fixed blue, not the theme accent: on a wallpaper that gives a grey primary the bar went grey on grey again
-        val usageFrom = 0xFF2F7BFF.toInt()
-        val usageTo = if (night) 0xFF6FB1FF.toInt() else 0xFF5AA2FF.toInt()
+        // ink colour of the theme (always the opposite of the card, so it is dark on light and light on dark); the old fill was picked from
+        // `night`, which can disagree with the theme the app is actually showing and gave a near-white bar on a light card
+        val usageFrom = onSurface
+        val usageTo = ColorUtils.blendARGB(onSurface, surface, 0.22f)
         val usage = UsageBar(context, usageFrom, usageTo, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         var key = ""
         init {

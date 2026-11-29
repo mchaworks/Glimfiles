@@ -79,6 +79,7 @@ class UsageBar(ctx: Context, private val from: Int, private val to: Int, private
         val fw = maxOf(h * 1.6f, w * frac)                       // never a dot: even a tiny share reads as a bar
         val a = if (warn) 0xFFE5484D.toInt() else from
         val b = if (warn) 0xFFFF7A6B.toInt() else to
+        p.color = 0xFF000000.toInt()                               // the paint still carried the track's ~15% alpha, which also faded the gradient fill
         p.shader = android.graphics.LinearGradient(0f, 0f, fw, 0f, a, b, Shader.TileMode.CLAMP)
         r.set(0f, 0f, fw, h); c.drawRoundRect(r, h / 2, h / 2, p)
         p.shader = null
