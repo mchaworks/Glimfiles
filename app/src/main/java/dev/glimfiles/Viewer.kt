@@ -138,6 +138,8 @@ class ViewerActivity : Activity() {
     private lateinit var titleCap: TitleCapsule
     private lateinit var topScrim: View
     private lateinit var topFade: TopFade
+    private lateinit var topBlur: BlurFade
+    private val edgeMode by lazy { getSharedPreferences("glimfiles", Context.MODE_PRIVATE).getInt("edgeMode", 1) }
     private lateinit var moreBtn: View
     private var titleTv: TextView? = null
     private var subTv: TextView? = null
@@ -201,10 +203,12 @@ class ViewerActivity : Activity() {
     }
 
     private fun build() {
-        topFade = TopFade(this, { content }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6)).apply { alpha = 0f }
+        topFade = TopFade(this, { content }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6)).apply { alpha = 0f; visibility = if (edgeMode == 1) View.VISIBLE else View.GONE }
+        topBlur = BlurFade(this, { content }, ColorUtils.setAlphaComponent(pageBg, if (night) 0x99 else 0xA6)).apply { alpha = 0f; visibility = if (edgeMode == 2) View.VISIBLE else View.GONE }
         topScrim = View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0xB8 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f
         }
+        root.addView(topBlur, FrameLayout.LayoutParams(-1, topI + 96.dp, Gravity.TOP))
         root.addView(topFade, FrameLayout.LayoutParams(-1, topI + 96.dp, Gravity.TOP))
         root.addView(topScrim, FrameLayout.LayoutParams(-1, topI + 84.dp, Gravity.TOP))
         val back = circle(R.drawable.ic_back) { finish() }
@@ -236,8 +240,9 @@ class ViewerActivity : Activity() {
             topScrim.tag = scrolled
             topScrim.animate().alpha(if (scrolled) 1f else 0f).setDuration(150).start()
             topFade.animate().alpha(if (scrolled) 1f else 0f).setDuration(150).start()
+            topBlur.animate().alpha(if (scrolled) 1f else 0f).setDuration(150).start()
         }
-        if (scrolled) topFade.pulse(500)
+        if (scrolled && edgeMode == 2) topBlur.pulse(500)
         if (inlineTitle.tag != collapsed) {
             inlineTitle.tag = collapsed; titleCap.setShown(collapsed)
         }

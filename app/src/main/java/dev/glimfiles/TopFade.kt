@@ -2,49 +2,35 @@ package dev.glimfiles
 
 import android.content.Context
 import android.graphics.*
-import android.view.MotionEvent
 import android.view.View
-import android.widget.FrameLayout
-import com.example.liquidglass.LiquidGlassView
 
 /**
- * Progressive blur under the floating top controls (or, with [bottom], above the dock): a flat liquid-glass band (blur, no bevel) whose lower part is
- * faded out with a gradient mask, so list rows blur away smoothly under the buttons instead of ending in a hard edge.
- * Ignores touches.
+ * Soft fade under the floating top controls (or, with [bottom], above the dock). This used to be a live liquid-glass blur band, which re-rendered
+ * the backdrop on every scroll frame and lagged. Now it is a single eased gradient in the page colour: one cheap rect per frame, no blur, no pulse.
+ * Same constructor and API as before, so every call site keeps working. [src] is unused.
  */
-class TopFade(ctx: Context, private val src: () -> View?, tint: Int, private val bottom: Boolean = false) : FrameLayout(ctx) {
-    private val glass = LiquidGlassView(ctx).apply {
-        cornerRadius = 0f
-        bevelWidth = 1f
-        refractionHeight = 1f
-        dispersionStrength = 0f
-        blurAmount = 1f
-        glassTint = tint
-        enablePressEffect = false
-    }
-    private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
-    private val idle = Runnable { glass.enableDynamicBackground = false; invalidate() }
-
-    // the glass is a little bigger than the band so its 1dp rim (a bright line at the sides and the far edge) falls outside and is clipped
-    init { addView(glass, LayoutParams(-1, -1).apply { setMargins((-8).dp, if (bottom) 0 else (-8).dp, (-8).dp, if (bottom) (-8).dp else 0) }) }
-
-    override fun onAttachedToWindow() { if (glass.backdropSource == null) glass.backdropSource = src(); super.onAttachedToWindow() }
-    override fun onDetachedFromWindow() { removeCallbacks(idle); glass.enableDynamicBackground = false; super.onDetachedFromWindow() }
-    override fun dispatchTouchEvent(ev: MotionEvent) = false
+class TopFade(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, private val tint: Int, private val bottom: Boolean = false) : View(ctx) {
+    private val p = Paint()
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        val cols = intArrayOf(Color.BLACK, Color.BLACK, 0x66000000, 0)
-        // top band is solid at the top edge, bottom band is solid at the bottom edge
-        mask.shader = if (bottom) LinearGradient(0f, h.toFloat(), 0f, 0f, cols, floatArrayOf(0f, .5f, .8f, 1f), Shader.TileMode.CLAMP)
-        else LinearGradient(0f, 0f, 0f, h.toFloat(), cols, floatArrayOf(0f, .5f, .8f, 1f), Shader.TileMode.CLAMP)
+        if (h <= 0) return
+        // smoothstep ramp: solid at the screen edge, melting into nothing, so there is no visible band edge
+        val n = 10
+        val a = (Color.alpha(tint) * 1.3f).coerceAtMost(255f)
+        val rgb = tint and 0x00FFFFFF
+        val cols = IntArray(n + 1); val pos = FloatArray(n + 1)
+        for (i in 0..n) {
+            val t = i / n.toFloat()
+            val k = 1f - t * t * (3f - 2f * t)
+            cols[i] = rgb or ((a * k).toInt().coerceIn(0, 255) shl 24); pos[i] = t
+        }
+        p.shader = if (bottom) LinearGradient(0f, h.toFloat(), 0f, 0f, cols, pos, Shader.TileMode.CLAMP)
+        else LinearGradient(0f, 0f, 0f, h.toFloat(), cols, pos, Shader.TileMode.CLAMP)
     }
 
-    override fun dispatchDraw(c: Canvas) {
-        val n = c.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
-        super.dispatchDraw(c)
-        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), mask)
-        c.restoreToCount(n)
-    }
+    override fun onDraw(c: Canvas) { c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), p) }
+    override fun onTouchEvent(e: android.view.MotionEvent) = false
 
-    fun pulse(ms: Long = 400) { if (!glass.enableDynamicBackground) glass.enableDynamicBackground = true; removeCallbacks(idle); postDelayed(idle, ms) }
+    /** Kept for call-site compatibility: nothing to re-render any more. */
+    @Suppress("UNUSED_PARAMETER") fun pulse(ms: Long = 400) {}
 }

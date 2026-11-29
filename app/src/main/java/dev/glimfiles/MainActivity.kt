@@ -122,6 +122,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topScrim: View
     private lateinit var topFade: TopFade
     private lateinit var bottomFade: TopFade
+    private lateinit var topBlur: BlurFade
+    private lateinit var bottomBlur: BlurFade
 
     // ---- tokens (same roles as Glimkey's SettingsUi) ----
     private val night by lazy { resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES }
@@ -215,7 +217,7 @@ class MainActivity : AppCompatActivity() {
         Feel.speed = prefs.getFloat("speed", 1f)
         Feel.style = prefs.getInt("style", 0)
         Feel.sheetBlur = prefs.getBoolean("sheetBlur", true)
-        Feel.edgeBlur = prefs.getBoolean("edgeBlur2", false)
+        Feel.edgeMode = prefs.getInt("edgeMode", 1)
         build()
         applyBars()
         clearStaleFx()
@@ -269,6 +271,12 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lastX = ev.rawX; lastY = ev.rawY }
         return super.dispatchTouchEvent(ev)
+    }
+
+    /** 0 off, 1 gradient fade, 2 glass blur: only the chosen layer is visible, so the others cost nothing. */
+    private fun applyEdge() {
+        val f = if (Feel.edgeMode == 1) View.VISIBLE else View.GONE; val b = if (Feel.edgeMode == 2) View.VISIBLE else View.GONE
+        topFade.visibility = f; bottomFade.visibility = f; topBlur.visibility = b; bottomBlur.visibility = b
     }
 
     private fun applyBars() = applySystemBars(window, !isNight(this))
@@ -368,12 +376,17 @@ class MainActivity : AppCompatActivity() {
         root.addView(stage, FrameLayout.LayoutParams(-1, -1))
         // soft fades under the controls and above the floating bar (stands in for the progressive blur)
         topScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf((pageBg and 0x00FFFFFF) or (0x66 shl 24), pageBg and 0x00FFFFFF)); alpha = 0f }
-        topFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6)).apply { alpha = 0f; visibility = if (Feel.edgeBlur) View.VISIBLE else View.GONE }
-        root.addView(topFade, root.indexOfChild(topScrim).let { if (it < 0) root.childCount else it }, FrameLayout.LayoutParams(-1, 120.dp, Gravity.TOP))
+        topBlur = BlurFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6)).apply { alpha = 0f }
+        topFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6)).apply { alpha = 0f }
+        root.addView(topBlur, FrameLayout.LayoutParams(-1, 120.dp, Gravity.TOP))
+        root.addView(topFade, FrameLayout.LayoutParams(-1, 120.dp, Gravity.TOP))
         root.addView(topScrim, FrameLayout.LayoutParams(-1, 100.dp, Gravity.TOP))
         val bottomScrim = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(pageBg and 0x00FFFFFF, (pageBg and 0x00FFFFFF) or (0x66 shl 24))) }
-        bottomFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6), bottom = true).apply { visibility = if (Feel.edgeBlur) View.VISIBLE else View.GONE }
+        bottomBlur = BlurFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6), bottom = true)
+        bottomFade = TopFade(this, { stage }, ColorUtils.setAlphaComponent(pageBg, if (night) 0xCC else 0xA6), bottom = true)
+        root.addView(bottomBlur, FrameLayout.LayoutParams(-1, 130.dp, Gravity.BOTTOM))
         root.addView(bottomFade, FrameLayout.LayoutParams(-1, 130.dp, Gravity.BOTTOM))
+        applyEdge()
         root.addView(bottomScrim, FrameLayout.LayoutParams(-1, 120.dp, Gravity.BOTTOM))
         root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
@@ -411,6 +424,7 @@ class MainActivity : AppCompatActivity() {
             headerPad()
             (topScrim.layoutParams as FrameLayout.LayoutParams).height = s.top + 84.dp; topScrim.requestLayout()
             (topFade.layoutParams as FrameLayout.LayoutParams).height = s.top + 96.dp; topFade.requestLayout()
+            (topBlur.layoutParams as FrameLayout.LayoutParams).height = s.top + 96.dp; topBlur.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
             (island.layoutParams as FrameLayout.LayoutParams).topMargin = s.top + 8.dp; island.requestLayout()
@@ -512,15 +526,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateScrim() {
         val on = list.canScrollVertically(-1)
-        if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start(); topFade.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
-        if (on && Feel.edgeBlur) topFade.pulse(500)
+        if (topScrim.tag != on) { topScrim.tag = on; topScrim.animate().alpha(if (on) 1f else 0f).setDuration(150).start(); topFade.animate().alpha(if (on) 1f else 0f).setDuration(150).start(); topBlur.animate().alpha(if (on) 1f else 0f).setDuration(150).start() }
+        if (on && Feel.edgeMode == 2) topBlur.pulse(500)
         val lm = list.layoutManager as LinearLayoutManager
         val collapsed = lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
         if (inlineTitle.tag != collapsed) {
             inlineTitle.tag = collapsed; titleCap.setShown(collapsed)
         }
         glass.forEach { if (it.isShown && it.alpha > 0.02f) it.pulse(500) }      // hidden buttons (back/select on Browse, the + button) don't re-render the backdrop
-        if (Feel.edgeBlur) bottomFade.pulse(500)
+        if (Feel.edgeMode == 2) bottomBlur.pulse(500)
     }
 
     private fun fade(v: View, show: Boolean) {
@@ -839,16 +853,14 @@ class MainActivity : AppCompatActivity() {
         ch("Page style", "How pages change when you open a folder", 0xFF0A84FF.toInt(), "", R.drawable.ic_move, listOf("Blur", "Slide", "Fade", "None"), Feel.style) {
             Feel.style = it; savePref { putInt("style", it) }; buildRows()
         }
-        sw("Blur under bars", "Glass blur at the top and bottom edges", 0xFF64D2FF.toInt(), "", R.drawable.ic_image, Feel.edgeBlur) {
-            Feel.edgeBlur = !Feel.edgeBlur; savePref { putBoolean("edgeBlur2", Feel.edgeBlur) }
-            val on = Feel.edgeBlur
+        ch("Under bars", "What sits behind the top and bottom controls: nothing, a soft fade (light) or glass blur (can lag)", 0xFF64D2FF.toInt(), "", R.drawable.ic_image, listOf("Off", "Fade", "Blur"), Feel.edgeMode) { m ->
+            Feel.edgeMode = m; savePref { putInt("edgeMode", m) }
             list.postDelayed({
-                // let the row's press spring finish first: attaching two live glass layers mid-animation is what froze the row
+                // let the row's press spring finish first: attaching live glass layers mid-animation is what froze the row
                 for (i in 0 until list.childCount) list.getChildAt(i).apply { animate().cancel(); scaleX = 1f; scaleY = 1f }
-                val v = if (on) View.VISIBLE else View.GONE
-                topFade.visibility = v; bottomFade.visibility = v
+                applyEdge()
                 buildRows()
-                list.post { updateScrim(); if (on) { bottomFade.pulse(600); topFade.pulse(600) } }
+                list.post { updateScrim(); if (m == 2) { bottomBlur.pulse(600); topBlur.pulse(600) } }
             }, 160)
         }
         sw("Blur behind sheets", "Soften the page while a sheet is open", 0xFF32ADE6.toInt(), "", R.drawable.ic_image, Feel.sheetBlur) {
@@ -885,10 +897,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetTweaks() {
-        Feel.userAnim = true; Feel.speed = 1f; Feel.style = 0; Feel.sheetBlur = true; Feel.edgeBlur = false
-        topFade.visibility = View.GONE; bottomFade.visibility = View.GONE
+        Feel.userAnim = true; Feel.speed = 1f; Feel.style = 0; Feel.sheetBlur = true; Feel.edgeMode = 1
+        applyEdge()
         hidden = false; cols = false; grid = false; sort = "name"
-        savePref { remove("anim"); remove("speed"); remove("style"); remove("sheetBlur"); remove("edgeBlur"); remove("edgeBlur2"); remove("hidden"); remove("cols"); remove("grid"); remove("sort") }
+        savePref { remove("anim"); remove("speed"); remove("style"); remove("sheetBlur"); remove("edgeBlur"); remove("edgeBlur2"); remove("edgeFade"); remove("edgeMode"); remove("hidden"); remove("cols"); remove("grid"); remove("sort") }
         toast("Settings reset")
         if (prefs.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) != AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) {
             savePref { remove("theme") }; restoreCwd = cwd; AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
