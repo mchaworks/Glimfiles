@@ -42,6 +42,7 @@
         <item name="windowSplashScreenBackground">@color/g_splash_bg</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash</item>
         <item name="postSplashScreenTheme">@style/Theme.Glimfiles</item>
+        <item name="android:windowLightStatusBar">@bool/g_light_bars</item>
     </style>
 
     <!-- Bottom sheets: the Material container is invisible, our floating card is the only thing drawn (no lavender strip). -->

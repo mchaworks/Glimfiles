@@ -3,6 +3,8 @@
         <item name="android:fontFamily">@font/google_sans_rounded</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">@bool/g_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/g_light_bars</item>
         <item name="android:enforceNavigationBarContrast">false</item>
         <item name="android:enforceStatusBarContrast">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>

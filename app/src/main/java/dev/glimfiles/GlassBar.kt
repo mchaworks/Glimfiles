@@ -7,6 +7,15 @@ import android.graphics.*
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.app.Activity
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.Window
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.view.WindowCompat
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewGroup
@@ -126,6 +135,81 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
     }
 
     fun pulse(ms: Long = 400) { if (!enableDynamicBackground) enableDynamicBackground = true; removeCallbacks(idle); postDelayed(idle, ms) }
+}
+
+/**
+ * Collapsed page / file title: its own liquid-glass capsule that sizes itself to the text and sits between the two round buttons.
+ * [label] is the TextView to feed text swaps into; [pill] is the glass (add it to the owner's pulse list so it re-renders while scrolling).
+ */
+class TitleCapsule(ctx: Context, src: () -> View?, fill: Int, ink: Int, face: Typeface, initial: String = "") : FrameLayout(ctx) {
+    val label = TextView(ctx).apply {
+        textSize = MAX_SP; typeface = face; setTextColor(ink); gravity = Gravity.CENTER; maxLines = 1
+        ellipsize = TextUtils.TruncateAt.MIDDLE; setPadding(16.dp, 0, 16.dp, 0); includeFontPadding = false
+    }
+    /** Second line under the name (file size). Hidden until [setSub] is called. */
+    private val sub = TextView(ctx).apply {
+        textSize = 11f; setTextColor((ink and 0x00FFFFFF) or (0xB3 shl 24)); gravity = Gravity.CENTER; maxLines = 1
+        setPadding(16.dp, 0, 16.dp, 0); includeFontPadding = false; visibility = View.GONE
+    }
+    val pill = GlassBar(ctx, src, fill)
+    init {
+        pill.isClickable = false
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        col.addView(label, LinearLayout.LayoutParams(-1, -2)); col.addView(sub, LinearLayout.LayoutParams(-1, -2))
+        pill.addView(col, LayoutParams(-1, -1))
+        pill.addView(GlowRing(ctx), LayoutParams(-1, -1))
+        pill.alpha = 0f; pill.translationY = 6.dp.toFloat(); pill.scaleX = .92f; pill.scaleY = .92f
+        addView(pill, LayoutParams(96.dp, 44.dp, Gravity.CENTER))
+        label.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { fit() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) fit() }
+        label.text = initial
+    }
+    fun setSub(t: String?) { sub.text = t.orEmpty(); sub.visibility = if (t.isNullOrEmpty()) View.GONE else View.VISIBLE; fit() }
+
+    /** A long name is shrunk (down to MIN_SP) before it is ellipsized; the capsule is as wide as the longer of the two lines. */
+    private fun fit() {
+        val t = label.text.toString()
+        val max = if (width > 0) width else Resources.getSystem().displayMetrics.widthPixels - 220.dp
+        val avail = (maxOf(max, 64.dp) - 34.dp).toFloat()
+        var sp = MAX_SP
+        while (sp > MIN_SP) {
+            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
+            if (label.paint.measureText(t) <= avail) break
+            sp -= 1f
+        }
+        label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
+        val sw = if (sub.visibility == View.VISIBLE) sub.paint.measureText(sub.text.toString()) else 0f
+        val w = (maxOf(label.paint.measureText(t), sw) + 34.dp).toInt()
+        val nw = w.coerceIn(64.dp, maxOf(max, 64.dp))
+        val lp = pill.layoutParams as LayoutParams
+        if (lp.width != nw) { lp.width = nw; pill.layoutParams = lp }
+    }
+    fun setShown(on: Boolean) {
+        pill.animate().cancel()
+        pill.animate().alpha(if (on) 1f else 0f).translationY(if (on) 0f else 6.dp.toFloat()).scaleX(if (on) 1f else .92f).scaleY(if (on) 1f else .92f)
+            .setDuration(180).start()
+        if (on) pill.pulse(600)
+    }
+    private companion object { const val MAX_SP = 16f; const val MIN_SP = 11f }
+}
+
+/**
+ * Status / navigation bar icon colour. HyperOS / MIUI ignore a single early call (the window is re-themed after the splash and on focus),
+ * so this is applied again on resume, focus and after the opening, through both the insets controller and the legacy flags.
+ * [lightBg] = the page behind the bars is light, so the icons must be dark.
+ */
+@Suppress("DEPRECATION")
+fun applySystemBars(w: Window, lightBg: Boolean) {
+    val dv = w.decorView
+    WindowCompat.getInsetsController(w, dv).apply { isAppearanceLightStatusBars = lightBg; isAppearanceLightNavigationBars = lightBg }
+    var f = dv.systemUiVisibility
+    val s = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR; val n = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    f = if (lightBg) f or s or n else f and s.inv() and n.inv()
+    if (dv.systemUiVisibility != f) dv.systemUiVisibility = f
 }
 
 /** Overall strength of the rim glow (1 = original). Lower = dimmer. */

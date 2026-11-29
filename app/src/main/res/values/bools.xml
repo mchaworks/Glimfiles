@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- light page behind the bars -> dark status/nav icons (values-night flips it) -->
+    <bool name="g_light_bars">true</bool>
+</resources>

@@ -194,6 +194,7 @@ class MainActivity : AppCompatActivity() {
             val parts = mutableListOf<View>(topRow)
             for (i in 0 until minOf(list.childCount, 14)) parts += list.getChildAt(i)
             Opening.play(p, parts)
+            ui.postDelayed({ applyBars() }, 120); ui.postDelayed({ applyBars() }, 700)
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(b)
@@ -215,8 +216,8 @@ class MainActivity : AppCompatActivity() {
         Feel.style = prefs.getInt("style", 0)
         Feel.sheetBlur = prefs.getBoolean("sheetBlur", true)
         Feel.edgeBlur = prefs.getBoolean("edgeBlur2", false)
-        WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
+        applyBars()
         clearStaleFx()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -270,9 +271,11 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) ensureFullBleed() }
+    private fun applyBars() = applySystemBars(window, !isNight(this))
 
-    override fun onResume() { super.onResume(); if (Build.VERSION.SDK_INT >= 31 && morphMenu?.isOpen != true) rootView.setRenderEffect(null); sdCache = null; if (!hasAccess()) { splashReady = true; askAccess() } else if (cwd != "") load(cwd) else loadHome() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) { ensureFullBleed(); applyBars() } }
+
+    override fun onResume() { super.onResume(); applyBars(); if (Build.VERSION.SDK_INT >= 31 && morphMenu?.isOpen != true) rootView.setRenderEffect(null); sdCache = null; if (!hasAccess()) { splashReady = true; askAccess() } else if (cwd != "") load(cwd) else loadHome() }
 
     // ---- permission ----
     private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -295,6 +298,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topRow: LinearLayout
     private lateinit var headerBox: LinearLayout
     private lateinit var inlineTitle: TextView
+    private lateinit var titleCap: TitleCapsule
     private lateinit var selectWrap: GlassBar
     private var grid = false
     private var lmGrid = false
@@ -315,16 +319,18 @@ class MainActivity : AppCompatActivity() {
         backBtn = circle(R.drawable.ic_back) { up() }
         selectBtn = TextView(this).apply { text = "Select"; textSize = 15f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; setPadding(18.dp, 0, 18.dp, 0) }
         selectWrap = glassPill(selectBtn, FrameLayout.LayoutParams(-2, -1, Gravity.CENTER)) { if (selectMode) endSelect() else { selectMode = true; refresh() } }
-        inlineTitle = TextView(this).apply { textSize = 17f; typeface = bold; setTextColor(onSurface); gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; alpha = 0f; setTag(R.id.rest_alpha, 0f) }
+        titleCap = TitleCapsule(this, { stage }, glassFill(), onSurface, bold)
+        inlineTitle = titleCap.label
+        glass += titleCap.pill
         topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 0) }
         topRow.addView(backBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
-        topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
+        topRow.addView(titleCap, LinearLayout.LayoutParams(0, 44.dp, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
         topRow.addView(selectWrap, LinearLayout.LayoutParams(88.dp, 44.dp).apply { rightMargin = 10.dp })
         moreBtn = circle(R.drawable.ic_more) { mainMenu() }
         topRow.addView(moreBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
 
         // large title block: first item of the list, so it scrolls with the content
-        titleTv = TextView(this).apply { textSize = 34f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }
+        titleTv = TextView(this).apply { textSize = 34f; typeface = bold; setTextColor(onSurface); setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 18, 34, 1, android.util.TypedValue.COMPLEX_UNIT_SP) }
         sub = TextView(this).apply { textSize = 13.5f; setTextColor(onSurfaceVar); setPadding(21.dp, 0, 20.dp, 10.dp) }
         crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 2.dp, 16.dp, 8.dp) }
         crumbScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(crumbs) }
@@ -511,8 +517,7 @@ class MainActivity : AppCompatActivity() {
         val lm = list.layoutManager as LinearLayoutManager
         val collapsed = lm.findFirstVisibleItemPosition() > 0 || headerBox.top + titleTv.bottom < topInset + 52.dp
         if (inlineTitle.tag != collapsed) {
-            inlineTitle.tag = collapsed; inlineTitle.setTag(R.id.rest_alpha, if (collapsed) 1f else 0f)
-            inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
+            inlineTitle.tag = collapsed; titleCap.setShown(collapsed)
         }
         glass.forEach { if (it.isShown && it.alpha > 0.02f) it.pulse(500) }      // hidden buttons (back/select on Browse, the + button) don't re-render the backdrop
         if (Feel.edgeBlur) bottomFade.pulse(500)

@@ -135,6 +135,7 @@ class ViewerActivity : Activity() {
     private lateinit var content: FrameLayout          // what the glass refracts
     private lateinit var topRow: LinearLayout
     private lateinit var inlineTitle: TextView
+    private lateinit var titleCap: TitleCapsule
     private lateinit var topScrim: View
     private lateinit var topFade: TopFade
     private lateinit var moreBtn: View
@@ -159,7 +160,7 @@ class ViewerActivity : Activity() {
         if (p == null || n == null || k == null) { finish(); return }
         file = File(p); name = n; kind = k
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
+        applyBars()
         root = FrameLayout(this).apply { setBackgroundColor(pageBg) }
         content = FrameLayout(this).apply { setBackgroundColor(if (kind == "av" && !isAudio()) Color.BLACK else pageBg) }
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
@@ -171,6 +172,11 @@ class ViewerActivity : Activity() {
             ins
         }
     }
+
+    /** Dark icons on a light page, light icons on a dark page or on the black video stage. */
+    private fun applyBars() = applySystemBars(window, !night && !(kind == "av" && !isAudio()))
+    override fun onResume() { super.onResume(); applyBars() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) applyBars() }
 
     override fun finish() { super.finish(); overridePendingTransition(R.anim.v_hold, R.anim.v_out) }
     @Deprecated("Deprecated in Java")
@@ -203,13 +209,13 @@ class ViewerActivity : Activity() {
         root.addView(topScrim, FrameLayout.LayoutParams(-1, topI + 84.dp, Gravity.TOP))
         val back = circle(R.drawable.ic_back) { finish() }
         moreBtn = circle(R.drawable.ic_more) { openMenu() }
-        inlineTitle = TextView(this).apply {
-            text = name; textSize = 17f; typeface = bold; setTextColor(ink); gravity = Gravity.CENTER; maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; alpha = 0f
-        }
+        titleCap = TitleCapsule(this, { content }, glassFill, ink, bold, name)
+        inlineTitle = titleCap.label
+        titleCap.setSub(size(file.length()))
+        glass += titleCap.pill
         topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, topI + 8.dp, 16.dp, 0) }
         topRow.addView(back, LinearLayout.LayoutParams(44.dp, 44.dp))
-        topRow.addView(inlineTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
+        topRow.addView(titleCap, LinearLayout.LayoutParams(0, 44.dp, 1f).apply { setMargins(8.dp, 0, 8.dp, 0) })
         topRow.addView(moreBtn, LinearLayout.LayoutParams(44.dp, 44.dp))
         root.addView(topRow, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         when (kind) {
@@ -233,13 +239,12 @@ class ViewerActivity : Activity() {
         }
         if (scrolled) topFade.pulse(500)
         if (inlineTitle.tag != collapsed) {
-            inlineTitle.tag = collapsed
-            inlineTitle.animate().alpha(if (collapsed) 1f else 0f).translationY(if (collapsed) 0f else 6.dp.toFloat()).setDuration(180).start()
+            inlineTitle.tag = collapsed; titleCap.setShown(collapsed)
         }
         glass.forEach { if (it.isShown) it.pulse(500) }
     }
 
-    private fun fullBleedTitle() { inlineTitle.alpha = 1f; inlineTitle.tag = true }
+    private fun fullBleedTitle() { titleCap.setShown(true); inlineTitle.tag = true }
 
     private fun size(b: Long): String {
         if (b < 1024) return "$b B"
@@ -260,6 +265,7 @@ class ViewerActivity : Activity() {
         val t = TextView(context).apply {
             text = name.substringBeforeLast('.', name).ifEmpty { name }; textSize = 34f; typeface = bold; setTextColor(ink)
             setPadding(20.dp, 10.dp, 20.dp, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 18, 34, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         }
         val sub = TextView(context).apply { text = meta(); textSize = 13.5f; setTextColor(dim); setPadding(21.dp, 0, 20.dp, 12.dp) }
         titleTv = t; subTv = sub
