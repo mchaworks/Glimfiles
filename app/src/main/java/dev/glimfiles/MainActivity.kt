@@ -1358,14 +1358,39 @@ class MainActivity : AppCompatActivity() {
         val nodes = list.map { ANode(it.name.replace('\\', '/').removePrefix("./").trim('/'), it.name, it.dir, it.size) }.filter { it.norm.isNotEmpty() }
         var cur = ""
         val picked = linkedSetOf<String>()
-        var items = listOf<AItem>()
-        val labels = ArrayList<String>()
-        val ad = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        val lv = ListView(this).apply { adapter = ad; divider = null }
         val dest = File(hereDir(e.path), Archive.baseName(e.name))
-        lateinit var dlg: AlertDialog
+        var dlg: android.app.Dialog? = null
         fun origs(sel: Collection<String>) = nodes.filter { n -> sel.any { s -> n.norm == s || n.norm.startsWith("$s/") } }.map { it.orig }.toSet()
-        fun rebuild() {
+        fun bg(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
+
+        val head = TextView(this).apply { text = e.name; textSize = 17.5f; typeface = bold; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        val where = TextView(this).apply { textSize = 13f; typeface = medium; setTextColor(onSurfaceVar); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.START }
+        val headBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 12.dp); addView(head); addView(where, LinearLayout.LayoutParams(-2, -2).apply { topMargin = 3.dp }) }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val holds = HashMap<View, () -> Unit>()
+        lateinit var scroll: NestedScrollView
+        // same group card as every other sheet; tap opens, long-press marks
+        val card = GlimSheet.group(this, listBox, tonal, onSurface, { scroll.canScrollVertically(1) || scroll.canScrollVertically(-1) }, { v -> holds[v]?.invoke() }) { act -> act() }
+        scroll = object : NestedScrollView(this) {
+            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(380.dp, View.MeasureSpec.AT_MOST))
+        }.apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; setPadding(10.dp, 0, 10.dp, 0); clipToPadding = false; addView(card) }
+
+        // trail: 0 none, 1 chevron, 2 check
+        fun row(label: String, sub: String?, icon: View, trail: Int, on: Boolean, click: () -> Unit): View = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 0, 16.dp, 0); minimumHeight = 56.dp
+            if (on) setBackgroundColor(ColorUtils.setAlphaComponent(primary, 0x1F))
+            addView(icon, LinearLayout.LayoutParams(36.dp, 36.dp).apply { marginEnd = 14.dp })
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 9.dp, 0, 9.dp) }
+            col.addView(TextView(this@MainActivity).apply { text = label; textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE })
+            if (sub != null) col.addView(TextView(this@MainActivity).apply { text = sub; textSize = 12.5f; typeface = medium; setTextColor(onSurfaceVar); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE })
+            addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            if (trail == 1) addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_chevron); setColorFilter(onSurfaceVar); alpha = 0.7f }, LinearLayout.LayoutParams(20.dp, 20.dp))
+            if (trail == 2) addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_check); setColorFilter(primary) }, LinearLayout.LayoutParams(22.dp, 22.dp))
+            tag = click
+        }
+
+        var shownRows: List<View> = emptyList()
+        fun rebuild(animate: Boolean = true, reset: Boolean = true) {
             val kids = LinkedHashMap<String, AItem>()
             for (n in nodes) {
                 if (!n.norm.startsWith(cur) || n.norm == cur.trimEnd('/')) continue
@@ -1374,51 +1399,79 @@ class MainActivity : AppCompatActivity() {
                 if (kids[first] == null) { val d = rest.contains('/') || n.dir; kids[first] = AItem(cur + first, d, if (d) 0 else n.size) }
             }
             val up = cur.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
-            items = (if (cur.isNotEmpty()) listOf(AItem(up, true, 0, true)) else emptyList()) +
+            val items = (if (cur.isNotEmpty()) listOf(AItem(up, true, 0, true)) else emptyList()) +
                 kids.values.sortedWith(compareBy<AItem>({ !it.dir }, { it.full.lowercase() }))
-            labels.clear()
+            listBox.removeAllViews(); holds.clear()
+            val rows = ArrayList<View>()
             items.forEach { it0 ->
-                labels += if (it0.up) "\u21B0  .." else (if (it0.full in picked) "\u2713 " else "") + (if (it0.dir) "\uD83D\uDCC1 " else "") +
-                    it0.full.substringAfterLast('/') + (if (!it0.dir && it0.size >= 0) "  \u00B7  " + size(it0.size) else "")
-            }
-            ad.notifyDataSetChanged()
-            dlg.setTitle(e.name + (if (cur.isEmpty()) "" else "  \u203A  " + cur.trimEnd('/')) + (if (picked.isEmpty()) "" else "  \u00B7  ${picked.size} selected"))
-        }
-        lv.setOnItemClickListener { _, _, i, _ ->
-            val item = items[i]
-            when {
-                item.up -> { cur = item.full; rebuild() }
-                item.dir -> { cur = item.full + "/"; rebuild() }
-                else -> nodes.firstOrNull { it.norm == item.full }?.let { openFromArchive(e, it.orig, pw) }
-            }
-        }
-        lv.setOnItemLongClickListener { _, _, i, _ ->
-            val item = items[i]
-            if (!item.up) { if (!picked.add(item.full)) picked.remove(item.full); rebuild() }
-            true
-        }
-        dlg = MaterialAlertDialogBuilder(this).setTitle(e.name).setView(lv)
-            .setPositiveButton("Extract") { _, _ ->
-                val only: Set<String>? = when { picked.isNotEmpty() -> origs(picked); cur.isNotEmpty() -> origs(listOf(cur.trimEnd('/'))); else -> null }
-                extractFlow(e, dest, only, pw)
-            }
-            .setNeutralButton("More") { _, _ ->
-                val rows = mutableListOf(
-                    SheetRow("Extract all", R.drawable.ic_extract) { extractFlow(e, dest, null, pw) },
-                    SheetRow("Test archive", R.drawable.ic_check) { extractFlow(e, File(cacheDir, "test"), null, pw, test = true) },
-                )
-                if (picked.isNotEmpty() && Archive.canEdit(e.name) && !e.path.startsWith(cacheDir.path)) {
-                    val del = origs(picked)
-                    rows += SheetRow("Delete ${picked.size} from archive", R.drawable.ic_delete, danger = true) {
-                        MaterialAlertDialogBuilder(this).setTitle("Delete from ${e.name}?").setMessage("This can't be undone.")
-                            .setPositiveButton("Delete") { _, _ -> busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw); Media.scan(File(e.path)) } }
-                            .setNegativeButton("Cancel", null).show()
+                val nm = it0.full.substringAfterLast('/')
+                val v: View
+                if (it0.up) {
+                    val back = FrameLayout(this).apply {
+                        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ColorUtils.setAlphaComponent(onSurface, 0x1A)) }
+                        addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_back); setColorFilter(onSurface) }, FrameLayout.LayoutParams(20.dp, 20.dp, Gravity.CENTER))
                     }
+                    v = row("Back", it0.full.trimEnd('/').substringAfterLast('/').ifEmpty { e.name }, back, 0, false) { cur = it0.full; rebuild() }
+                } else {
+                    val on = it0.full in picked
+                    val ic = FileIcon(this).apply { if (it0.dir) folder(folderColor("a:" + it0.full), "") else file(Entry(it0.full, nm, false, it0.size.coerceAtLeast(0), 0L, ""), night) }
+                    v = row(nm, if (!it0.dir && it0.size >= 0) size(it0.size) else null, ic, if (on) 2 else if (it0.dir) 1 else 0, on) {
+                        if (it0.dir) { cur = it0.full + "/"; rebuild() }
+                        else nodes.firstOrNull { it.norm == it0.full }?.let { openFromArchive(e, it.orig, pw) }
+                    }
+                    holds[v] = { if (!picked.add(it0.full)) picked.remove(it0.full); rebuild(false, false) }
                 }
-                choose(e.name, listOf(rows), "${list.size} items")
+                rows += v
             }
-            .setNegativeButton("Close", null).show()
-        rebuild()
+            if (rows.isEmpty()) rows += TextView(this).apply { text = "Empty"; textSize = 14f; typeface = medium; setTextColor(onSurfaceVar); setPadding(18.dp, 18.dp, 18.dp, 18.dp) }
+            rows.forEachIndexed { i, v ->
+                if (i > 0) listBox.addView(View(this).apply { setBackgroundColor(hair) }, LinearLayout.LayoutParams(-1, 1).apply { marginStart = 64.dp })
+                listBox.addView(v, LinearLayout.LayoutParams(-1, -2))
+            }
+            shownRows = rows
+            where.text = (if (cur.isEmpty()) "${list.size} items" else cur.trimEnd('/')) + (if (picked.isEmpty()) "" else "  ·  ${picked.size} selected")
+            if (reset) scroll.scrollTo(0, 0)
+            if (animate) GlimSheet.enter(this, rows, base = 0L, step = 22L)
+        }
+
+        fun pill(t: String, main: Boolean, w: Float, click: () -> Unit) = TextView(this).apply {
+            text = t; textSize = if (main) 16f else 15.5f; typeface = if (main) bold else medium; gravity = Gravity.CENTER; clipToOutline = true
+            setTextColor(if (main) mc(MR.attr.colorOnPrimary, Color.WHITE) else onSurface); background = bg(if (main) primary else tonal, 26)
+            Feel.press(this, 0.96f); setOnClickListener { click() }
+        }
+        val more = pill("More", false, 1f) {
+            dlg?.dismiss()
+            val rows = mutableListOf(
+                SheetRow("Extract all", R.drawable.ic_extract) { extractFlow(e, dest, null, pw) },
+                SheetRow("Test archive", R.drawable.ic_check) { extractFlow(e, File(cacheDir, "test"), null, pw, test = true) },
+            )
+            if (picked.isNotEmpty() && Archive.canEdit(e.name) && !e.path.startsWith(cacheDir.path)) {
+                val del = origs(picked)
+                rows += SheetRow("Delete ${picked.size} from archive", R.drawable.ic_delete, danger = true) {
+                    MaterialAlertDialogBuilder(this).setTitle("Delete from ${e.name}?").setMessage("This can't be undone.")
+                        .setPositiveButton("Delete") { _, _ -> busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw); Media.scan(File(e.path)) } }
+                        .setNegativeButton("Cancel", null).show()
+                }
+            }
+            choose(e.name, listOf(rows), "${list.size} items")
+        }
+        val close = pill("Close", false, 1f) { dlg?.dismiss() }
+        val go = pill("Extract", true, 1.4f) {
+            val only: Set<String>? = when { picked.isNotEmpty() -> origs(picked); cur.isNotEmpty() -> origs(listOf(cur.trimEnd('/'))); else -> null }
+            dlg?.dismiss(); extractFlow(e, dest, only, pw)
+        }
+        val buttons = LinearLayout(this).apply { setPadding(10.dp, 4.dp, 10.dp, 8.dp) }
+        buttons.addView(more, LinearLayout.LayoutParams(0, 52.dp, 1f).apply { marginEnd = 10.dp })
+        buttons.addView(close, LinearLayout.LayoutParams(0, 52.dp, 1f).apply { marginEnd = 10.dp })
+        buttons.addView(go, LinearLayout.LayoutParams(0, 52.dp, 1.4f))
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(headBox)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        box.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10.dp })
+        rebuild(false)
+        dlg = sheet.custom(box)
+        GlimSheet.enter(this, listOf<View>(headBox) + shownRows + listOf(buttons))
     }
 
     /** Extracts just this one entry to the cache and opens it (viewer, or another app); nested archives open as archives. */
@@ -1478,7 +1531,6 @@ class MainActivity : AppCompatActivity() {
         var inner = base != null
         var dlg: android.app.Dialog? = null
         fun bg(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
-        fun ripple() = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ColorUtils.setAlphaComponent(onSurface, 0x22)), null, android.graphics.drawable.ColorDrawable(Color.BLACK))
         fun pretty(f: File): String {
             val sd = sdRoots().firstOrNull { f.path == it || f.path.startsWith("$it/") }
             return when {
@@ -1493,17 +1545,21 @@ class MainActivity : AppCompatActivity() {
 
         val head = TextView(this).apply { text = title; textSize = 17.5f; typeface = bold; setTextColor(onSurface) }
         val where = TextView(this).apply { textSize = 13f; typeface = medium; setTextColor(onSurfaceVar); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.START }
-        val chipRow = LinearLayout(this).apply { setPadding(16.dp, 0, 16.dp, 0) }
+        val headBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16.dp, 8.dp, 16.dp, 12.dp); addView(head); addView(where, LinearLayout.LayoutParams(-2, -2).apply { topMargin = 3.dp }) }
+        val chipRow = LinearLayout(this).apply { setPadding(10.dp, 0, 10.dp, 0) }
         val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(chipRow) }
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val card = FrameLayout(this).apply { background = bg(tonal, 24); clipToOutline = true; addView(listBox) }
-        val scroll = object : NestedScrollView(this) {
+        lateinit var scroll: NestedScrollView
+        // same group card as every other sheet: one highlight glides from row to row under the finger, the pressed row squishes
+        val card = GlimSheet.group(this, listBox, tonal, onSurface, { scroll.canScrollVertically(1) || scroll.canScrollVertically(-1) }) { act -> act() }
+        scroll = object : NestedScrollView(this) {
             override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(300.dp, View.MeasureSpec.AT_MOST))
         }.apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; setPadding(10.dp, 0, 10.dp, 0); clipToPadding = false; addView(card) }
         val toggle = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; setPadding(18.dp, 10.dp, 16.dp, 10.dp); background = bg(tonal, 20); foreground = ripple(); clipToOutline = true
+            gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 10.dp, 16.dp, 10.dp); background = bg(tonal, 24); clipToOutline = true
         }
-        val toggleTitle = TextView(this).apply { textSize = 15.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        Feel.press(toggle, 0.98f)
+        val toggleTitle = TextView(this).apply { textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
         val tick = ImageView(this).apply { setImageResource(R.drawable.ic_check); setColorFilter(primary) }
         toggle.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1512,23 +1568,22 @@ class MainActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         toggle.addView(tick, LinearLayout.LayoutParams(22.dp, 22.dp))
         if (base == null) toggle.visibility = View.GONE
-        toggleTitle.text = "New folder \u201C$base\u201D"
+        toggleTitle.text = "New folder “$base”"
 
         fun target(): File = if (inner && base != null) File(Fs.uniq(cur.path, base)) else cur
 
-        fun row(label: String, sub: String?, icon: View?, chevron: Boolean, click: () -> Unit): View = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 0, 14.dp, 0); minimumHeight = 56.dp; foreground = ripple()
-            if (icon != null) addView(icon, LinearLayout.LayoutParams(34.dp, 34.dp).apply { marginEnd = 14.dp })
-            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 8.dp, 0, 8.dp) }
-            col.addView(TextView(this@MainActivity).apply { text = label; textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE })
-            if (sub != null) col.addView(TextView(this@MainActivity).apply { text = sub; textSize = 12.5f; typeface = medium; setTextColor(onSurfaceVar) })
-            addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        // same row as SheetRow: 36dp icon slot, 16.5 label, chevron. The group card owns the touch (tag = action).
+        fun row(label: String, icon: View, chevron: Boolean, click: () -> Unit): View = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 0, 16.dp, 0); minimumHeight = 56.dp
+            addView(icon, LinearLayout.LayoutParams(36.dp, 36.dp).apply { marginEnd = 14.dp })
+            addView(TextView(this@MainActivity).apply { text = label; textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setPadding(0, 9.dp, 0, 9.dp) }, LinearLayout.LayoutParams(0, -2, 1f))
             if (chevron) addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_chevron); setColorFilter(onSurfaceVar); alpha = 0.7f }, LinearLayout.LayoutParams(20.dp, 20.dp))
-            setOnClickListener { click() }
+            tag = click
         }
 
-        fun render(): Unit {
-            where.text = "\u2192  " + pretty(target())
+        var shownRows: List<View> = emptyList()
+        fun render(animate: Boolean = true): Unit {
+            where.text = "→  " + pretty(target())
             tick.visibility = if (inner) View.VISIBLE else View.INVISIBLE
             chipRow.removeAllViews()
             places.forEach { (name, f) ->
@@ -1536,45 +1591,56 @@ class MainActivity : AppCompatActivity() {
                 chipRow.addView(TextView(this).apply {
                     text = name; textSize = 13.5f; typeface = medium; setPadding(15.dp, 8.dp, 15.dp, 8.dp)
                     setTextColor(if (on) primary else onSurface); background = bg(if (on) ColorUtils.setAlphaComponent(primary, 0x26) else tonal, 20)
+                    Feel.press(this, 0.94f)
                     setOnClickListener { cur = f; render() }
                 }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 8.dp })
             }
             listBox.removeAllViews()
             val rows = ArrayList<View>()
-            if (places.none { it.second.path == cur.path } && cur.parentFile != null)
-                rows += row("Back", cur.parentFile!!.name.ifEmpty { "/" }, ImageView(this).apply { setImageResource(R.drawable.ic_back); setColorFilter(onSurfaceVar); setPadding(6.dp, 6.dp, 6.dp, 6.dp) }, false) { cur = cur.parentFile!!; render() }
+            if (places.none { it.second.path == cur.path } && cur.parentFile != null) {
+                val up = FrameLayout(this).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ColorUtils.setAlphaComponent(onSurface, 0x1A)) }
+                    addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_back); setColorFilter(onSurface) }, FrameLayout.LayoutParams(20.dp, 20.dp, Gravity.CENTER))
+                }
+                rows += row("Back", up, false) { cur = cur.parentFile!!; render() }
+            }
             val dirs = cur.listFiles()?.filter { it.isDirectory && (hidden || !it.name.startsWith(".")) }?.sortedBy { it.name.lowercase() } ?: emptyList()
-            dirs.forEach { d -> rows += row(d.name, null, FileIcon(this).apply { folder(folderColor(d.path), folderGlyph(d.path)) }, true) { cur = d; render() } }
+            dirs.forEach { d -> rows += row(d.name, FileIcon(this).apply { folder(folderColor(d.path), folderGlyph(d.path)) }, true) { cur = d; render() } }
             if (dirs.isEmpty()) rows += TextView(this).apply { text = "No folders here"; textSize = 14f; typeface = medium; setTextColor(onSurfaceVar); setPadding(18.dp, 18.dp, 18.dp, 18.dp) }
             rows.forEachIndexed { i, v ->
                 if (i > 0) listBox.addView(View(this).apply { setBackgroundColor(hair) }, LinearLayout.LayoutParams(-1, 1).apply { marginStart = 64.dp })
                 listBox.addView(v, LinearLayout.LayoutParams(-1, -2))
             }
+            shownRows = rows
             scroll.scrollTo(0, 0)
-            if (Feel.animationsOn(this)) { listBox.alpha = 0.3f; listBox.animate().alpha(1f).setDuration(160).start() }
+            if (animate) GlimSheet.enter(this, rows, base = 0L, step = 22L)
         }
-        toggle.setOnClickListener { inner = !inner; render() }
+        toggle.setOnClickListener { inner = !inner; render(false) }
 
         val newBtn = TextView(this).apply {
-            text = "New folder"; textSize = 15.5f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; background = bg(tonal, 26); foreground = ripple(); clipToOutline = true
+            text = "New folder"; textSize = 15.5f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; background = bg(tonal, 26); clipToOutline = true
+            Feel.press(this, 0.96f)
             setOnClickListener { ask("New folder", "") { n -> val d = File(cur, n); if (d.isDirectory || d.mkdirs()) { cur = d; render() } else toast("Can't create the folder here") } }
         }
         val goBtn = TextView(this).apply {
-            text = confirm; textSize = 16f; typeface = bold; setTextColor(mc(MR.attr.colorOnPrimary, Color.WHITE)); gravity = Gravity.CENTER; background = bg(primary, 26); foreground = ripple(); clipToOutline = true
+            text = confirm; textSize = 16f; typeface = bold; setTextColor(mc(MR.attr.colorOnPrimary, Color.WHITE)); gravity = Gravity.CENTER; background = bg(primary, 26); clipToOutline = true
+            Feel.press(this, 0.96f)
             setOnClickListener { val t = target(); dlg?.dismiss(); ok(t) }
         }
-        val buttons = LinearLayout(this).apply { setPadding(16.dp, 4.dp, 16.dp, 8.dp) }
+        val buttons = LinearLayout(this).apply { setPadding(10.dp, 4.dp, 10.dp, 8.dp) }
         buttons.addView(newBtn, LinearLayout.LayoutParams(0, 52.dp, 1f).apply { marginEnd = 10.dp })
         buttons.addView(goBtn, LinearLayout.LayoutParams(0, 52.dp, 1.4f))
 
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20.dp, 8.dp, 20.dp, 12.dp); addView(head); addView(where, LinearLayout.LayoutParams(-2, -2).apply { topMargin = 3.dp }) })
+        box.addView(headBox)
         box.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 10.dp })
         box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
-        box.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { setMargins(26.dp, 10.dp, 26.dp, 6.dp) })
+        box.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { setMargins(10.dp, 10.dp, 10.dp, 6.dp) })
         box.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
-        render()
+        render(false)
         dlg = sheet.custom(box)
+        // entrance: header, chips, rows, then the toggle and buttons spring in one after another like the other sheets
+        GlimSheet.enter(this, listOf<View>(headBox, chipScroll) + shownRows + listOf(toggle, buttons))
     }
 
     /** Compress dialog: name, format, level and (zip) password, with progress in the capsule. */

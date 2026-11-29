@@ -515,7 +515,7 @@ object Archive {
                 if (out == null) null
                 else { mk(o, out.parentFile); if (!out.exists()) o.created += out; o.written += out; outs[e] = out; FileOutputStream(out) }
             }
-        }, { e -> outs[e]?.let { if (e.time > 0) it.setLastModified(e.time) } }) { c -> m.add(c); o.task?.check(); Unit }
+        }, { e -> outs[e]?.let { if (e.time > 0) it.setLastModified(e.time) } }) { c -> m.add(c); o.task?.check() }
     }
 
     // ---------------------------------------------------------------- create

@@ -178,10 +178,17 @@ class GlimSheet(private val ctx: Context, private val st: SheetStyle, private va
      * Group card. Owns the touch for its tappable rows: ONE highlight stretches and slides from row to row under the
      * finger (same behaviour as the long-press menu), the pressed row squishes, release on a row runs it.
      */
-    private class Card(
+    internal class Card(
         ctx: Context, val col: LinearLayout, val light: View, val canScroll: () -> Boolean, val pick: ((() -> Unit)) -> Unit
     ) : FrameLayout(ctx) {
         private var cur: View? = null
+        /** Long-press on a tappable row (the row view is passed); the following release then does nothing. */
+        var hold: ((View) -> Unit)? = null
+        private var fired = false
+        private val lp = Runnable {
+            val v = cur ?: return@Runnable
+            fired = true; performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); hold?.invoke(v)
+        }
 
         private fun hit(y: Float): View? {
             for (i in 0 until col.childCount) { val c = col.getChildAt(i); if (c.tag != null && y >= c.top && y < c.bottom) return c }
@@ -193,16 +200,26 @@ class GlimSheet(private val ctx: Context, private val st: SheetStyle, private va
         @Suppress("UNCHECKED_CAST")
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { if (!canScroll()) parent?.requestDisallowInterceptTouchEvent(true); point(hit(e.y)) }
+                MotionEvent.ACTION_DOWN -> {
+                    if (!canScroll()) parent?.requestDisallowInterceptTouchEvent(true)
+                    fired = false; removeCallbacks(lp)
+                    point(hit(e.y))
+                    if (hold != null && cur != null) postDelayed(lp, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                }
                 MotionEvent.ACTION_MOVE -> point(hit(e.y))
-                MotionEvent.ACTION_UP -> { val v = cur; point(null); (v?.tag as? (() -> Unit))?.let { pick(it) } }
-                MotionEvent.ACTION_CANCEL -> point(null)
+                MotionEvent.ACTION_UP -> {
+                    removeCallbacks(lp)
+                    val v = cur; val was = fired; point(null)
+                    if (!was) (v?.tag as? (() -> Unit))?.let { pick(it) }
+                }
+                MotionEvent.ACTION_CANCEL -> { removeCallbacks(lp); point(null) }
             }
             return true
         }
 
         private fun point(v: View?) {
             if (v === cur) return
+            removeCallbacks(lp)
             val prev = cur; cur = v
             prev?.let { squish(it, false) }
             light.animate().cancel()
@@ -224,5 +241,29 @@ class GlimSheet(private val ctx: Context, private val st: SheetStyle, private va
         }
     }
 
-    private companion object { val LIGHT_H = 56.dp }
+    companion object {
+        private val LIGHT_H = 56.dp
+
+        /** Tonal group card with the shared gliding highlight. Rows put in [col] opt in by setting tag = their action. */
+        fun group(ctx: Context, col: LinearLayout, fill: Int, ink: Int, canScroll: () -> Boolean, hold: ((View) -> Unit)? = null, pick: (() -> Unit) -> Unit): FrameLayout {
+            val light = View(ctx).apply { setBackgroundColor(ColorUtils.setAlphaComponent(ink, 0x16)); alpha = 0f; pivotY = 0f }
+            return Card(ctx, col, light, canScroll, pick).apply {
+                this.hold = hold
+                background = GradientDrawable().apply { setColor(fill); cornerRadius = 24.dp.toFloat() }; clipToOutline = true
+                addView(light, FrameLayout.LayoutParams(-1, LIGHT_H))
+                addView(col, FrameLayout.LayoutParams(-1, -2))
+            }
+        }
+
+        /** Views spring in one after another (same entrance as the rows of a sheet). */
+        fun enter(ctx: Context, views: List<View>, base: Long = 50L, step: Long = 24L) {
+            if (!Feel.animationsOn(ctx)) return
+            views.forEachIndexed { i, v ->
+                v.animate().cancel()
+                v.alpha = 0f; v.translationY = 14.dp.toFloat()
+                v.animate().alpha(1f).translationY(0f).setStartDelay(base + minOf(i, 9) * step).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop)
+                    .withEndAction { v.animate().setStartDelay(0) }.start()
+            }
+        }
+    }
 }
