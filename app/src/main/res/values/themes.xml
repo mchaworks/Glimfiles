@@ -21,6 +21,5 @@
         <item name="colorSurfaceVariant">@color/g_secondary_container</item>
         <item name="colorSurfaceDim">@color/g_surface</item>
         <item name="colorSurfaceBright">@color/g_surface_high</item>
-        <item name="colorSurfaceTint">@color/g_primary</item>
     </style>
 </resources>
