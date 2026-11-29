@@ -23,7 +23,7 @@ object Cat {
         Def("zip", "Archives", R.drawable.ic_archive, 0xFFF59E0B.toInt()),
     )
 
-    fun title(id: String) = when (id) { "recent" -> "Recents"; "all" -> "Search"; else -> defs.firstOrNull { it.id == id }?.label ?: id }
+    fun title(id: String) = when (id) { "recent" -> "Recents"; "all" -> "Search"; "settings" -> "Settings"; else -> defs.firstOrNull { it.id == id }?.label ?: id }
 
     private const val DATA = MediaStore.Files.FileColumns.DATA
     private const val TYPE = MediaStore.Files.FileColumns.MEDIA_TYPE

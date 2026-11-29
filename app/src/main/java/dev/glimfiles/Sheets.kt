@@ -65,7 +65,14 @@ class GlimSheet(private val ctx: Context, private val st: SheetStyle, private va
         }
         d.setContentView(wrap)
         d.show()
-        d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
+        // Material re-applies its own (tinted) shape drawable on first layout; wipe it every time it comes back
+        d.findViewById<View>(MR.id.design_bottom_sheet)?.apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (v.background !is android.graphics.drawable.ColorDrawable) v.setBackgroundColor(Color.TRANSPARENT)
+            }
+        }
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         d.behavior.apply { state = BottomSheetBehavior.STATE_EXPANDED; skipCollapsed = true }
         d.window?.setDimAmount(0.22f)
 
@@ -74,7 +81,7 @@ class GlimSheet(private val ctx: Context, private val st: SheetStyle, private va
         var k = 0f; var lastR = -1f; var va: ValueAnimator? = null
         fun blur(x: Float) {
             k = x
-            if (tgt != null && Build.VERSION.SDK_INT >= 31) {
+            if (tgt != null && Feel.sheetBlur && Build.VERSION.SDK_INT >= 31) {
                 val r = (14.dp * x / 2f).toInt() * 2f
                 if (r != lastR) { lastR = r; tgt.setRenderEffect(if (r > 0.5f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP) else null) }
             }

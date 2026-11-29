@@ -26,6 +26,7 @@ import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
@@ -40,6 +41,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.R as MR
 import java.io.File
 import java.text.DateFormat
@@ -49,7 +51,15 @@ import java.util.concurrent.Executors
 /** One line of the list: a section header (0), an item (1: file or place), the empty note (2), the title block (3) or the storage card (5). */
 private class Row(val kind: Int, val text: String = "", val sub: String = "", val e: Entry? = null, val color: Int = 0,
                   val tile: String = "", val value: String? = null, val act: (() -> Unit)? = null, val glyph: String = "", val pin: String? = null,
-                  val data: Any? = null, val icon: Int = 0)
+                  val data: Any? = null, val icon: Int = 0, val pick: ((Int) -> Unit)? = null)
+
+/** State of a Settings-page switch row (6) and chip row (7); data classes so the list diff can tell when they changed. */
+private data class Sw(val on: Boolean)
+private data class Ch(val names: List<String>, val sel: Int)
+/** Rows that share one rounded card: files / places (1), switches (6), chip pickers (7). */
+private fun grouped(kind: Int) = kind == 1 || kind == 6 || kind == 7
+/** Theme to come back to after a night-mode switch recreates the activity: the Settings page itself. */
+private var restoreCwd: String? = null
 
 class MainActivity : AppCompatActivity() {
     private val ex = Executors.newSingleThreadExecutor()
@@ -170,6 +180,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(b: Bundle?) {
         val bootAt = SystemClock.uptimeMillis()
+        AppCompatDelegate.setDefaultNightMode(getSharedPreferences("glimfiles", MODE_PRIVATE).getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM))
         val splash = installSplashScreen()
         splash.setKeepOnScreenCondition { val t = SystemClock.uptimeMillis() - bootAt; t < Opening.MAX_MS && !(splashReady && t >= Opening.MIN_MS) }
         splash.setOnExitAnimationListener { p ->
@@ -190,6 +201,10 @@ class MainActivity : AppCompatActivity() {
         cols = prefs.getBoolean("cols", false)
         grid = prefs.getBoolean("grid", false)
         sort = prefs.getString("sort", "name") ?: "name"
+        Feel.userAnim = prefs.getBoolean("anim", true)
+        Feel.speed = prefs.getFloat("speed", 1f)
+        Feel.style = prefs.getInt("style", 0)
+        Feel.sheetBlur = prefs.getBoolean("sheetBlur", true)
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -204,6 +219,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         load("")
+        restoreCwd?.let { restoreCwd = null; if (it != "") load(it) }
         // root-file copies made for viewers (see Fs.readable) used to pile up in the cache forever
         ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.delete() } } catch (_: Throwable) {} }
     }
@@ -241,7 +257,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var selectWrap: GlassBar
     private var grid = false
     private var lmGrid = false
-    private val gridOn get() = grid && cwd != ""
+    private val gridOn get() = grid && cwd != "" && cwd != "@settings"
 
     private fun glassPill(inner: View, lp: FrameLayout.LayoutParams, act: () -> Unit) = GlassBar(this, { stage }, glassFill()).apply {
         addView(inner, lp); addView(GlowRing(context), FrameLayout.LayoutParams(-1, -1))
@@ -376,7 +392,7 @@ class MainActivity : AppCompatActivity() {
         val plusOn = mode == "nav" && real
         setPlus(plusOn)
         (bar.layoutParams as FrameLayout.LayoutParams).rightMargin = if (plusOn) 98.dp else 24.dp; bar.requestLayout()
-        val tab = when { search.visibility == View.VISIBLE || cwd == "@all" -> 2; cwd == "@recent" -> 1; else -> 0 }
+        val tab = when { cwd == "@settings" -> -1; search.visibility == View.VISIBLE || cwd == "@all" -> 2; cwd == "@recent" -> 1; else -> 0 }
         val items = when (mode) {
             "select" -> listOf(
                 item(R.drawable.ic_copy, "Copy") { if (needSel()) { clip = sel.toList(); cut = false; endSelect() } },
@@ -494,7 +510,7 @@ class MainActivity : AppCompatActivity() {
         }
         ex.execute {
             try {
-                val l = if (path.startsWith("@")) Cat.list(this, path.drop(1)) else Fs.list(path)
+                val l = if (path == "@settings") emptyList<Entry>() else if (path.startsWith("@")) Cat.list(this, path.drop(1)) else Fs.list(path)
                 ui.post {
                     if (my != gen) return@post
                     val navigating = path != cwd
@@ -546,10 +562,9 @@ class MainActivity : AppCompatActivity() {
                 pinned.forEach { p -> r += Row(1, File(p).name, p.removePrefix(int), color = folderColor(p), glyph = folderGlyph(p), act = { load(p) }, pin = p) }
             }
             r += Row(0, "Settings")
-            r += Row(1, "Root access", if (Fs.root) "Folders open through su" else "Allows /data, /system and protected folders", color = tone(0xFF34C759.toInt()), tile = "su", value = if (Fs.root) "On" else "Off", act = { toggleRoot() })
-            r += Row(1, "Hidden files", "Show files starting with a dot", color = tone(0xFF8E8E93.toInt()), tile = ".", value = if (hidden) "On" else "Off", act = { toggleHidden() })
-            r += Row(1, "Size column", "Show file sizes on the right", color = tone(0xFFFF9500.toInt()), tile = "kB", value = if (cols) "On" else "Off", act = { toggleCols() })
-            r += Row(1, "Sort by", "Folders always first", color = tone(0xFF5856D6.toInt()), tile = "A", value = sort.replaceFirstChar { it.uppercase() }, act = { sortMenu() })
+            r += Row(1, "Settings", "Animations, page style, theme and more", color = tone(0xFF8E8E93.toInt()), icon = R.drawable.ic_palette, act = { load("@settings") })
+        } else if (cwd == "@settings") {
+            settingsRows(r)
         } else {
             val by = if (virtual && sort == "name") "date" else sort      // categories read best newest-first
             val blank = cwd == "@all" && query.isEmpty()
@@ -572,7 +587,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- animated list updates: rows that appear, leave or move get the item animator instead of a hard reload ----
-    private fun edges(l: List<Row>, i: Int) = (i == 0 || l[i - 1].kind != 1) to (i == l.lastIndex || l[i + 1].kind != 1)
+    private fun edges(l: List<Row>, i: Int) = (i == 0 || !grouped(l[i - 1].kind)) to (i == l.lastIndex || !grouped(l[i + 1].kind))
 
     private fun diff(old: List<Row>, new: List<Row>) = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
         override fun getOldListSize() = old.size
@@ -580,7 +595,7 @@ class MainActivity : AppCompatActivity() {
         override fun areItemsTheSame(o: Int, n: Int): Boolean {
             val a = old[o]; val b = new[n]
             if (a.kind != b.kind) return false
-            return if (a.e != null || b.e != null) a.e?.path == b.e?.path else if (a.kind == 0 || a.kind == 1) a.text == b.text else true
+            return if (a.e != null || b.e != null) a.e?.path == b.e?.path else if (a.kind == 0 || grouped(a.kind)) a.text == b.text else true
         }
         override fun areContentsTheSame(o: Int, n: Int): Boolean {
             val a = old[o]; val b = new[n]
@@ -603,10 +618,10 @@ class MainActivity : AppCompatActivity() {
         val title = titleText()
         motion.swapText(titleTv, title, navDir); motion.swapText(inlineTitle, title, BlurDir.UP)
         applyLayout(); headerPad()
-        val subT = if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
+        val subT = if (cwd == "@settings") "" else if (home) (if (Fs.root) "Root access on" else "") else "${rows.count { it.kind == 1 }} items" + if (Fs.root) "  ·  Root" else ""
         sub.visibility = if (subT.isEmpty()) View.GONE else View.VISIBLE
         motion.swapText(sub, subT, BlurDir.UP)
-        fade(backBtn, !home); fade(selectWrap, !home)
+        fade(backBtn, !home); fade(selectWrap, !home && cwd != "@settings")
         motion.swapText(selectBtn, if (selectMode) "Done" else "Select", BlurDir.UP)
         crumbScroll.visibility = if (home || virtual) View.GONE else View.VISIBLE
         if (!home && !virtual) crumbsFor(cwd)
@@ -621,7 +636,7 @@ class MainActivity : AppCompatActivity() {
         selAnim?.cancel()
         if (!Feel.animationsOn(this)) { selP = to; applySelAll(); return }
         selAnim = ValueAnimator.ofFloat(selP, to).apply {
-            duration = 280; interpolator = Feel.outEase
+            duration = (280 * Feel.speed).toLong(); interpolator = Feel.outEase
             addUpdateListener { selP = it.animatedValue as Float; applySelAll() }
             start()
         }
@@ -724,8 +739,8 @@ class MainActivity : AppCompatActivity() {
             if (dl.marginStart != ms) { dl.marginStart = ms; div.layoutParams = dl }
         }
         fun bind(pos: Int, r: Row) {
-            val first = pos == 0 || rows[pos - 1].kind != 1
-            val last = pos == rows.lastIndex || rows[pos + 1].kind != 1
+            val first = pos == 0 || !grouped(rows[pos - 1].kind)
+            val last = pos == rows.lastIndex || !grouped(rows[pos + 1].kind)
             val e = r.e
             val checked = e != null && e.path in sel
             val bg = (background as? GradientDrawable) ?: GradientDrawable().also { background = it }
@@ -753,6 +768,142 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { r.act?.invoke() }
                 if (r.pin != null) setOnLongClickListener { togglePin(r.pin); true } else setOnLongClickListener(null)
             }
+        }
+    }
+
+    // ---- Settings page (cwd == "@settings") ----
+    private fun savePref(f: SharedPreferences.Editor.() -> Unit) { prefs.edit().apply(f).apply() }
+
+    private fun settingsRows(r: MutableList<Row>) {
+        fun sw(title: String, sub: String, color: Int, tile: String, icon: Int, on: Boolean, act: () -> Unit) {
+            r += Row(6, title, sub, color = tone(color), tile = tile, icon = icon, data = Sw(on), act = act)
+        }
+        fun ch(title: String, sub: String, color: Int, tile: String, icon: Int, names: List<String>, sel: Int, pick: (Int) -> Unit) {
+            r += Row(7, title, sub, color = tone(color), tile = tile, icon = icon, data = Ch(names, sel), pick = pick)
+        }
+        val modes = intArrayOf(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, AppCompatDelegate.MODE_NIGHT_NO, AppCompatDelegate.MODE_NIGHT_YES)
+        val themeSel = modes.indexOf(prefs.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)).coerceAtLeast(0)
+        val speeds = floatArrayOf(0.65f, 1f, 1.5f)
+        val speedSel = if (Feel.speed < 0.9f) 0 else if (Feel.speed > 1.1f) 2 else 1
+
+        r += Row(0, "Appearance")
+        ch("Theme", "Light, dark or follow the system", 0xFF5856D6.toInt(), "", R.drawable.ic_palette, listOf("System", "Light", "Dark"), themeSel) { setThemeMode(modes[it]) }
+        ch("Page style", "How pages change when you open a folder", 0xFF0A84FF.toInt(), "", R.drawable.ic_move, listOf("Blur", "Slide", "Fade", "None"), Feel.style) {
+            Feel.style = it; savePref { putInt("style", it) }; buildRows()
+        }
+        sw("Blur behind sheets", "Soften the page while a sheet is open", 0xFF32ADE6.toInt(), "", R.drawable.ic_image, Feel.sheetBlur) {
+            Feel.sheetBlur = !Feel.sheetBlur; savePref { putBoolean("sheetBlur", Feel.sheetBlur) }; buildRows()
+        }
+
+        r += Row(0, "Animation")
+        sw("Animations", "Springs, morphs and page transitions", 0xFFFF2D55.toInt(), "", R.drawable.ic_play, Feel.userAnim) {
+            Feel.userAnim = !Feel.userAnim; savePref { putBoolean("anim", Feel.userAnim) }; buildRows()
+        }
+        ch("Speed", "How fast transitions run", 0xFFFF9500.toInt(), "", R.drawable.ic_clock, listOf("Fast", "Normal", "Relaxed"), speedSel) {
+            Feel.speed = speeds[it]; savePref { putFloat("speed", Feel.speed) }; buildRows()
+        }
+
+        r += Row(0, "Browsing")
+        sw("Icon view", "Show folders as a grid of icons", 0xFF34C759.toInt(), "", R.drawable.ic_grid, grid) { toggleGrid() }
+        sw("Hidden files", "Show files starting with a dot", 0xFF8E8E93.toInt(), ".", 0, hidden) { toggleHidden() }
+        sw("Size column", "Show file sizes on the right", 0xFFFF9500.toInt(), "kB", 0, cols) { toggleCols() }
+        ch("Sort by", "Folders always first", 0xFF5856D6.toInt(), "", R.drawable.ic_sort, listOf("Name", "Size", "Date"), listOf("name", "size", "date").indexOf(sort).coerceAtLeast(0)) {
+            setSort(listOf("name", "size", "date")[it])
+        }
+
+        r += Row(0, "Advanced")
+        sw("Root access", if (Fs.root) "Folders open through su" else "Allows /data, /system and protected folders", 0xFF34C759.toInt(), "su", 0, Fs.root) { toggleRoot() }
+        r += Row(1, "Reset to defaults", "Theme, animation and browsing options", color = tone(0xFFEF4444.toInt()), icon = R.drawable.ic_refresh, act = { resetTweaks() })
+    }
+
+    /** Night mode change recreates the activity, so remember to land back on the Settings page. */
+    private fun setThemeMode(mode: Int) {
+        if (prefs.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) == mode) return
+        savePref { putInt("theme", mode) }
+        restoreCwd = cwd
+        AppCompatDelegate.setDefaultNightMode(mode)
+    }
+
+    private fun resetTweaks() {
+        Feel.userAnim = true; Feel.speed = 1f; Feel.style = 0; Feel.sheetBlur = true
+        hidden = false; cols = false; grid = false; sort = "name"
+        savePref { remove("anim"); remove("speed"); remove("style"); remove("sheetBlur"); remove("hidden"); remove("cols"); remove("grid"); remove("sort") }
+        toast("Settings reset")
+        if (prefs.getInt("theme", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) != AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) {
+            savePref { remove("theme") }; restoreCwd = cwd; AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+        } else buildRows()
+    }
+
+    private fun applyBg(v: View, first: Boolean, last: Boolean) {
+        val bg = (v.background as? GradientDrawable) ?: GradientDrawable().also { v.background = it }
+        bg.setColor(surface); bg.cornerRadii = radii[(if (first) 1 else 0) + (if (last) 2 else 0)]
+    }
+
+    private fun tileOf(icon: FileIcon, r: Row) { if (r.icon != 0) icon.tile(r.color, "", r.icon) else icon.tile(r.color, r.tile) }
+
+    /** Settings: icon tile, title, caption and a switch. The whole row is the tap target. */
+    private inner class SwitchRow : LinearLayout(this@MainActivity) {
+        val icon = FileIcon(context)
+        val name = TextView(context).apply { textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val meta = TextView(context).apply { textSize = 13f; setTextColor(onSurfaceVar); maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        val sw = MaterialSwitch(context).apply { isClickable = false; isFocusable = false }
+        val div = View(context)
+        init {
+            orientation = VERTICAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 0) }
+            val content = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 9.dp, 14.dp, 9.dp) }
+            val box = LinearLayout(context).apply { orientation = VERTICAL; addView(name); addView(meta) }
+            content.addView(icon, LayoutParams(44.dp, 44.dp))
+            content.addView(box, LayoutParams(0, -2, 1f).apply { marginStart = 14.dp; marginEnd = 8.dp })
+            content.addView(sw)
+            addView(content, LayoutParams(-1, -2))
+            div.setBackgroundColor(hair)
+            addView(div, LayoutParams(-1, 1).apply { marginStart = 72.dp })
+            Feel.press(this, 0.985f)
+        }
+        fun bind(pos: Int, r: Row) {
+            val first = pos == 0 || !grouped(rows[pos - 1].kind)
+            val last = pos == rows.lastIndex || !grouped(rows[pos + 1].kind)
+            applyBg(this, first, last)
+            div.visibility = if (last) View.GONE else View.VISIBLE
+            name.text = r.text; meta.text = r.sub; meta.visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE
+            tileOf(icon, r)
+            sw.isChecked = (r.data as Sw).on
+            setOnClickListener { r.act?.invoke() }
+            setOnLongClickListener(null)
+        }
+    }
+
+    /** Settings: icon tile, title, caption and a row of pill chips under them. */
+    private inner class ChipsRow : LinearLayout(this@MainActivity) {
+        val icon = FileIcon(context)
+        val name = TextView(context).apply { textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val meta = TextView(context).apply { textSize = 13f; setTextColor(onSurfaceVar); maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        val holder = FrameLayout(context)
+        val div = View(context)
+        init {
+            orientation = VERTICAL
+            layoutParams = RecyclerView.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 0) }
+            val content = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 9.dp, 14.dp, 0) }
+            val box = LinearLayout(context).apply { orientation = VERTICAL; addView(name); addView(meta) }
+            content.addView(icon, LayoutParams(44.dp, 44.dp))
+            content.addView(box, LayoutParams(0, -2, 1f).apply { marginStart = 14.dp; marginEnd = 8.dp })
+            addView(content, LayoutParams(-1, -2))
+            holder.setPadding(72.dp, 0, 14.dp, 10.dp)
+            addView(holder, LayoutParams(-1, -2))
+            div.setBackgroundColor(hair)
+            addView(div, LayoutParams(-1, 1).apply { marginStart = 72.dp })
+        }
+        fun bind(pos: Int, r: Row) {
+            val first = pos == 0 || !grouped(rows[pos - 1].kind)
+            val last = pos == rows.lastIndex || !grouped(rows[pos + 1].kind)
+            applyBg(this, first, last)
+            div.visibility = if (last) View.GONE else View.VISIBLE
+            name.text = r.text; meta.text = r.sub; meta.visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE
+            tileOf(icon, r)
+            val c = r.data as Ch
+            holder.removeAllViews()
+            holder.addView(chips(c.names, c.sel) { i -> r.pick?.invoke(i) })
         }
     }
 
@@ -847,6 +998,8 @@ class MainActivity : AppCompatActivity() {
             3 -> headerBox.also { (it.parent as? ViewGroup)?.removeView(it) }
             4 -> CellView()
             5 -> StorageCard()
+            6 -> SwitchRow()
+            7 -> ChipsRow()
             else -> RowView()
         })
         override fun onBindViewHolder(h: VH, i: Int) {
@@ -855,6 +1008,8 @@ class MainActivity : AppCompatActivity() {
                 r.kind == 5 -> (h.itemView as StorageCard).bind(r.data as StorageInfo)
                 gridOn && r.kind == 1 -> (h.itemView as CellView).bind(r)
                 r.kind == 1 -> (h.itemView as RowView).bind(i, r)
+                r.kind == 6 -> (h.itemView as SwitchRow).bind(i, r)
+                r.kind == 7 -> (h.itemView as ChipsRow).bind(i, r)
                 r.kind == 0 || r.kind == 2 -> (h.itemView as TextView).text = r.text
             }
         }
@@ -1064,6 +1219,7 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Hidden files", if (hidden) R.drawable.ic_check else 0) { toggleHidden() }
         m += MenuEntry("Size column", if (cols) R.drawable.ic_check else 0) { toggleCols() }
         m += MenuEntry("Root access", if (Fs.root) R.drawable.ic_check else 0) { toggleRoot() }
+        if (cwd != "@settings") m += MenuEntry("Settings", R.drawable.ic_palette) { load("@settings") }
         topMenu(moreBtn, R.drawable.ic_more, m)
     }
 

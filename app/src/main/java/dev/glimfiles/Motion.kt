@@ -51,11 +51,18 @@ object Feel {
     val flow = SpringInterpolator(0.92f, 14f)
     val outEase = PathInterpolator(0.2f, 0f, 0f, 1f)
     val inEase = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
-    const val OUT_MS = 190L; const val IN_MS = 300L; const val IN_DELAY_MS = 70L
-    const val TOTAL_MS = IN_DELAY_MS + IN_MS
+    // user tweaks (Settings page): master switch, speed multiplier, page-transition style, blur behind sheets
+    var userAnim = true
+    var speed = 1f
+    var style = 0                                   // 0 blur, 1 slide, 2 fade, 3 none
+    var sheetBlur = true
+    val OUT_MS: Long get() = (190 * speed).toLong()
+    val IN_MS: Long get() = (300 * speed).toLong()
+    val IN_DELAY_MS: Long get() = (70 * speed).toLong()
+    val TOTAL_MS: Long get() = IN_DELAY_MS + IN_MS
     const val SCALE_MIN = 0.90f; const val SHIFT_DP = 5f; const val MAX_BLUR_DP = 6f
 
-    fun animationsOn(c: Context) = Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    fun animationsOn(c: Context) = userAnim && Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
 
     /** Keycap press: quick shrink, spring back on release. Never consumes the touch. */
     @SuppressLint("ClickableViewAccessibility")
@@ -101,23 +108,31 @@ fun Feel.squish(v: View, sx: Float = 1.07f, sy: Float = 0.91f) {
 /** s: 0 = in place, 1 = gone. sign -1 leaves along [dir], +1 arrives along it. Whole-block version: no blur (too heavy). */
 internal fun View.fx(s: Float, dir: BlurDir, sign: Int) {
     val c = s.coerceIn(0f, 1f); val k = 1f - c
-    alpha = k * k
-    val sc = 1f - (1f - Feel.SCALE_MIN) * 0.5f * c
-    scaleX = sc; scaleY = sc
-    val d = -sign * Feel.SHIFT_DP * 1.5f * resources.displayMetrics.density * c
-    translationX = dir.mx * d; translationY = dir.my * d
+    val dn = resources.displayMetrics.density
+    when (Feel.style) {
+        1 -> { alpha = k; scaleX = 1f; scaleY = 1f; val d = -sign * 28f * dn * c; translationX = dir.mx * d; translationY = dir.my * d }
+        2 -> { alpha = k; scaleX = 1f; scaleY = 1f; translationX = 0f; translationY = 0f }
+        else -> {
+            alpha = k * k
+            val sc = 1f - (1f - Feel.SCALE_MIN) * 0.5f * c
+            scaleX = sc; scaleY = sc
+            val d = -sign * Feel.SHIFT_DP * 1.5f * dn * c
+            translationX = dir.mx * d; translationY = dir.my * d
+        }
+    }
 }
 
 /** Text version: the same, plus a real blur on Android 12+. */
 internal fun View.blurFx(s: Float, dir: BlurDir, sign: Int, strength: Float = 1f) {
     val c = s.coerceIn(0f, 1f); val k = 1f - c
-    alpha = k * k
-    val sc = 1f - (1f - Feel.SCALE_MIN) * c
+    val st = Feel.style
+    alpha = if (st == 0) k * k else k
+    val sc = if (st == 0) 1f - (1f - Feel.SCALE_MIN) * c else 1f
     scaleX = sc; scaleY = sc
-    val d = -sign * Feel.SHIFT_DP * 1.5f * resources.displayMetrics.density * c
+    val d = if (st == 2) 0f else -sign * Feel.SHIFT_DP * (if (st == 1) 3f else 1.5f) * resources.displayMetrics.density * c
     translationX = dir.mx * d; translationY = dir.my * d
     if (Build.VERSION.SDK_INT >= 31) {
-        val r = round(Feel.MAX_BLUR_DP * strength * resources.displayMetrics.density * c / 0.25f) * 0.25f
+        val r = if (st != 0) 0f else round(Feel.MAX_BLUR_DP * strength * resources.displayMetrics.density * c / 0.25f) * 0.25f
         if ((getTag(R.id.blur_fx_radius) as? Float) != r) {
             setTag(R.id.blur_fx_radius, r)
             setRenderEffect(if (r > 0f) RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL) else null)
@@ -135,7 +150,7 @@ class Swapper(private val ctx: Context) {
     fun swap(host: ViewGroup, dir: BlurDir, kids: () -> List<View>, change: () -> Unit) {
         cleanup?.invoke(); cleanup = null
         val holder = host.parent as? ViewGroup
-        if (holder == null || host.width <= 0 || host.height <= 0 || !Feel.animationsOn(ctx)) { change(); return }
+        if (holder == null || host.width <= 0 || host.height <= 0 || !Feel.animationsOn(ctx) || Feel.style == 3) { change(); return }
         val w = host.width; val h = host.height
         // Full-resolution snapshot, parked on the PARENT so it animates on its own. (On the host it inherited the host's
         // own fade and scale, so the old page was invisible at the start and the move looked blurry and cut.)
@@ -166,7 +181,7 @@ class Swapper(private val ctx: Context) {
         if (tv.text.toString() == text) return
         val now = SystemClock.uptimeMillis(); val rapid = now - (lastTexts[tv] ?: 0L) < 160; lastTexts[tv] = now
         textAnims.remove(tv)?.let { it.removeAllListeners(); it.cancel() }
-        if (rapid || tv.width <= 0 || !Feel.animationsOn(ctx)) { tv.text = text; tv.blurFx(0f, dir, 1); return }
+        if (rapid || tv.width <= 0 || !Feel.animationsOn(ctx) || Feel.style == 3) { tv.text = text; tv.blurFx(0f, dir, 1); return }
         val total = Feel.OUT_MS + Feel.IN_MS
         var swapped = false
         textAnims[tv] = ValueAnimator.ofFloat(0f, 1f).apply {
