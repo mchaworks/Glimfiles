@@ -36,6 +36,20 @@ class NeedPassword(val wrong: Boolean = false) : IOException(if (wrong) "Wrong p
 
 class AEntry(val name: String, val size: Long, val dir: Boolean)
 
+/** What to do when an extracted file already exists. */
+enum class Policy { REPLACE, RENAME, SKIP, CANCEL }
+
+/**
+ * Per-extraction options and record. [ask] is asked once, on the first clash, and its answer is used for the rest of the run.
+ * [exists] lets a caller that stages files elsewhere (root install) check the real destination instead.
+ * [created] = new files and folders (what to undo on failure); [written] = every file written (for the media scan).
+ */
+class Opts(val task: Task? = null, val ask: ((File) -> Policy)? = null, val exists: (File) -> Boolean = { it.exists() }) {
+    val created = ArrayList<File>()
+    val written = ArrayList<File>()
+    var chosen: Policy? = null
+}
+
 enum class Format(val label: String, val ext: String, val password: Boolean = false) {
     ZIP("Zip", ".zip", true), SEVENZ("7z", ".7z"), TAR("Tar", ".tar"), TARGZ("Tar.gz", ".tar.gz"), TARBZ2("Tar.bz2", ".tar.bz2"), TARXZ("Tar.xz", ".tar.xz")
 }
@@ -170,13 +184,6 @@ object Archive {
     /** One 64 KB buffer per thread, reused for every entry: archives with thousands of files no longer allocate (and GC) a buffer each. */
     private val buffer: ThreadLocal<ByteArray> = ThreadLocal.withInitial { ByteArray(65536) }
 
-    private fun write(out: File, input: (ByteArray) -> Int) {
-        out.parentFile?.mkdirs()
-        val b = buffer.get()!!
-        FileOutputStream(out).use { o -> while (true) { val n = input(b); if (n < 0) break; o.write(b, 0, n) } }
-    }
-    private fun drain(input: (ByteArray) -> Int) { val b = buffer.get()!!; while (input(b) >= 0) { } }
-
     private fun mapPw(e: IOException, pw: String?): IOException {
         if (e is NeedPassword) return e
         val m = (e.message ?: "").lowercase()
@@ -255,6 +262,7 @@ object Archive {
 
     private fun rarErr(e: Exception, pw: String?): IOException {
         if (e is NeedPassword) return e
+        if (cancelled(e)) return Cancelled()
         val m = (e.message ?: "").lowercase(); val c = e.javaClass.simpleName.lowercase()
         return when {
             c.contains("v5") -> IOException("RAR5 archives are not supported (RAR4 only)")
@@ -265,36 +273,133 @@ object Archive {
     }
 
     // --------------------------------------------------------------- extract
-    /** [only] = entry names (a folder name takes everything under it). [test] reads everything and writes nothing. */
-    fun extract(src: File, dest: File, pw: String? = null, only: Set<String>? = null, test: Boolean = false, progress: (Int) -> Unit = {}) {
+    private fun cancelled(e: Throwable) = generateSequence(e) { it.cause }.any { it is Cancelled }
+
+    /** Makes [d] and records every folder that did not exist yet, so a failed or cancelled run can take them away again. */
+    private fun mk(o: Opts, d: File?) {
+        if (d == null || d.isDirectory) return
+        val todo = ArrayList<File>()
+        var x: File? = d
+        while (x != null && !x.exists()) { todo += x; x = x.parentFile }
+        d.mkdirs()
+        for (t in todo.asReversed()) if (t.isDirectory) o.created += t
+    }
+
+    /** Where [name] goes under [dest]; null = skip it. Asks once (and remembers the answer) when something is already there. */
+    private fun target(o: Opts, dest: File, name: String): File? {
+        val f = safe(dest, name)
+        if (!o.exists(f)) return f
+        val p = o.chosen ?: (o.ask?.invoke(f) ?: Policy.REPLACE).also { o.chosen = it }
+        return when (p) {
+            Policy.REPLACE -> f
+            Policy.SKIP -> null
+            Policy.RENAME -> {
+                val ext = f.extension.let { if (it.isEmpty()) "" else ".$it" }
+                var i = 1
+                while (o.exists(File(f.parentFile, "${f.nameWithoutExtension} ($i)$ext"))) i++
+                File(f.parentFile, "${f.nameWithoutExtension} ($i)$ext")
+            }
+            Policy.CANCEL -> throw Cancelled()
+        }
+    }
+
+    /**
+     * Writes one file. A file that replaces an existing one is written next to it first and swapped in at the end, so a failure
+     * (wrong password, cancel, full disk) never destroys the original; a new file that fails half way is deleted.
+     */
+    private fun sink(o: Opts, out: File, time: Long, fill: (OutputStream) -> Unit) {
+        mk(o, out.parentFile)
+        val existed = out.exists()
+        val tmp = if (existed) File(out.parentFile, ".glim_" + out.name + ".part") else out
+        try { FileOutputStream(tmp).use { fill(it) } } catch (t: Throwable) { tmp.delete(); throw t }
+        if (existed && !tmp.renameTo(out)) {
+            out.delete()
+            if (!tmp.renameTo(out)) { tmp.delete(); throw IOException("Can't replace ${out.name}") }
+        }
+        if (time > 0) out.setLastModified(time)
+        if (!existed) o.created += out
+        o.written += out
+    }
+
+    private fun write(o: Opts, out: File, time: Long, input: (ByteArray) -> Int) = sink(o, out, time) { s ->
+        val b = buffer.get()!!
+        while (true) { o.task?.check(); val n = input(b); if (n < 0) break; s.write(b, 0, n) }
+    }
+
+    private fun drain(o: Opts, input: (ByteArray) -> Int) { val b = buffer.get()!!; while (true) { o.task?.check(); if (input(b) < 0) break } }
+
+    /** Byte-accurate progress: counts uncompressed bytes against the total of what is being extracted. Held at 99 until the end. */
+    private class Meter(val total: Long, val cb: (Int) -> Unit) {
+        var done = 0L; var last = -1
+        fun add(n: Int) { done += n; tick() }
+        fun skip(n: Long) { done += n; tick() }
+        fun tick() { val p = (done * 100 / total.coerceAtLeast(1)).toInt().coerceIn(0, 99); if (p != last) { last = p; cb(p) } }
+    }
+
+    private class MeterOut(val o: OutputStream, val m: Meter, val t: Task?) : OutputStream() {
+        override fun write(b: Int) { o.write(b); m.add(1) }
+        override fun write(b: ByteArray, off: Int, len: Int) { t?.check(); o.write(b, off, len); m.add(len) }
+    }
+
+    /** DOS date+time as one 32-bit value (zip). */
+    private fun dosMillis(t: Long): Long = try {
+        java.util.GregorianCalendar().apply {
+            clear()
+            set(1980 + ((t shr 25) and 127).toInt(), (((t shr 21) and 15).toInt() - 1).coerceIn(0, 11), ((t shr 16) and 31).toInt().coerceAtLeast(1),
+                ((t shr 11) and 31).toInt(), ((t shr 5) and 63).toInt(), ((t and 31).toInt()) * 2)
+        }.timeInMillis
+    } catch (_: Exception) { 0L }
+
+    /** [only] = entry names (a folder name takes everything under it). [test] reads everything and writes nothing. [o] carries cancel, the overwrite question and the record of what was written. */
+    fun extract(src: File, dest: File, pw: String? = null, only: Set<String>? = null, test: Boolean = false, o: Opts = Opts(), progress: (Int) -> Unit = {}) {
         prepared(src) { f, k ->
             when (k) {
-                K.ZIP -> extractZip(f, dest, pw, only, test, progress)
-                K.SEVENZ -> extract7z(f, dest, pw, only, test, progress)
-                K.RAR -> extractRar(f, dest, pw, only, test, progress)
-                K.ISO -> extractIso(f, dest, only, test, progress)
-                K.CAB -> extractCab(f, dest, only, test, progress)
+                K.ZIP -> extractZip(f, dest, pw, only, test, o, progress)
+                K.SEVENZ -> extract7z(f, dest, pw, only, test, o, progress)
+                K.RAR -> extractRar(f, dest, pw, only, test, o, progress)
+                K.ISO -> extractIso(f, dest, only, test, o, progress)
+                K.CAB -> extractCab(f, dest, only, test, o, progress)
                 K.TAR, K.CPIO, K.AR, K.ARJ -> {
-                    if (!test) dest.mkdirs()
+                    if (!test) mk(o, dest)
                     val s = Src(f)
+                    var last = -1
+                    val tick = { val p = s.pct().coerceAtMost(99); if (p != last) { last = p; progress(p) } }
                     val rd = reader(k, openStream(f.name, s))
                     try {
                         while (true) {
                             val e = rd.next() ?: break
+                            o.task?.check()
                             if (!rd.can(e)) { if (k == K.ARJ) throw IOException("Unsupported ARJ compression method"); continue }
                             if (!wanted(e.name, only)) continue
-                            if (test) { if (!e.isDirectory) drain { rd.read(it) } }
-                            else { val out = safe(dest, e.name); if (e.isDirectory) out.mkdirs() else write(out) { rd.read(it) } }
-                            progress(s.pct())
+                            val te = e as? TarArchiveEntry
+                            val time = e.lastModifiedDate?.time ?: 0L
+                            when {
+                                e.isDirectory -> if (!test) mk(o, safe(dest, e.name))
+                                test -> drain(o) { rd.read(it).also { tick() } }
+                                te != null && te.isSymbolicLink -> symlink(o, dest, te)
+                                te != null && te.isLink -> {
+                                    val from = safe(dest, te.linkName)
+                                    val out = target(o, dest, e.name)
+                                    if (out != null && from.isFile) FileInputStream(from).use { i -> write(o, out, time) { b -> i.read(b) } }
+                                }
+                                else -> { val out = target(o, dest, e.name); if (out != null) write(o, out, time) { b -> rd.read(b).also { tick() } } }
+                            }
+                            tick()
                         }
                     } finally { rd.close() }
                 }
                 K.SINGLE -> {
                     val s = Src(f)
+                    var last = -1
                     val nm = outName(f)
                     openStream(f.name, s).use { i ->
-                        if (test) drain { i.read(it) }
-                        else { dest.mkdirs(); write(safe(dest, nm)) { b -> i.read(b).also { progress(s.pct()) } } }
+                        val tick = { val p = s.pct().coerceAtMost(99); if (p != last) { last = p; progress(p) } }
+                        if (test) drain(o) { i.read(it).also { tick() } }
+                        else {
+                            mk(o, dest)
+                            val out = target(o, dest, nm)
+                            if (out != null) write(o, out, src.lastModified()) { b -> i.read(b).also { tick() } }
+                        }
                     }
                 }
             }
@@ -303,91 +408,119 @@ object Archive {
         progress(100)
     }
 
-    private fun extractZip(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+    /** Tar symlinks are re-created as symlinks. Storage that can't hold them (the shared SD card) simply skips them instead of leaving an empty file. */
+    private fun symlink(o: Opts, dest: File, e: TarArchiveEntry) {
+        try {
+            val out = safe(dest, e.name)
+            if (o.exists(out)) return
+            mk(o, out.parentFile)
+            java.nio.file.Files.createSymbolicLink(out.toPath(), java.nio.file.Paths.get(e.linkName))
+            o.created += out
+        } catch (_: Exception) { }
+    }
+
+    private fun extractZip(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, o: Opts, progress: (Int) -> Unit) {
         try {
             ZipFile(src, pw?.toCharArray()).use { z ->
                 if (z.isEncrypted && pw == null) throw NeedPassword(false)
                 val hs = z.fileHeaders.filter { wanted(it.fileName, only) }
-                if (!test) dest.mkdirs()
-                hs.forEachIndexed { i, h ->
-                    if (test) { if (!h.isDirectory) z.getInputStream(h).use { ins -> drain { ins.read(it) } } }
-                    else { safe(dest, h.fileName); z.extractFile(h, dest.path) }
-                    progress((i + 1) * 100 / hs.size)
+                val m = Meter(hs.sumOf { if (it.isDirectory) 0L else it.uncompressedSize }, progress)
+                if (!test) mk(o, dest)
+                for (h in hs) {
+                    o.task?.check()
+                    if (h.isDirectory) { if (!test) mk(o, safe(dest, h.fileName)); continue }
+                    if (test) { z.getInputStream(h).use { ins -> drain(o) { ins.read(it).also { n -> if (n > 0) m.add(n) } } }; continue }
+                    val out = target(o, dest, h.fileName)
+                    if (out == null) { m.skip(h.uncompressedSize); continue }
+                    z.getInputStream(h).use { ins -> write(o, out, dosMillis(h.lastModifiedTime)) { b -> ins.read(b).also { n -> if (n > 0) m.add(n) } } }
                 }
             }
-        } catch (e: ZipException) { throw if (e.type == ZipException.Type.WRONG_PASSWORD) NeedPassword(true) else e }
+        } catch (e: ZipException) {
+            if (cancelled(e)) throw Cancelled()
+            throw if (e.type == ZipException.Type.WRONG_PASSWORD || (pw != null && (e.message ?: "").lowercase().contains("crc"))) NeedPassword(true) else e
+        }
     }
 
-    private fun extract7z(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+    private fun extract7z(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, o: Opts, progress: (Int) -> Unit) {
         try {
             open7z(src, pw).use { z ->
-                val total = z.entries.count().coerceAtLeast(1)
-                var i = 0
-                if (!test) dest.mkdirs()
+                val m = Meter(z.entries.filter { wanted(it.name, only) && !it.isDirectory }.sumOf { it.size }, progress)
+                if (!test) mk(o, dest)
                 while (true) {
                     val e = z.nextEntry ?: break
-                    i++
-                    if (wanted(e.name, only)) {
-                        if (test) { if (!e.isDirectory) drain { z.read(it) } }
-                        else { val out = safe(dest, e.name); if (e.isDirectory) out.mkdirs() else write(out) { z.read(it) } }
-                    }
-                    progress(i * 100 / total)
+                    o.task?.check()
+                    if (!wanted(e.name, only)) continue
+                    if (e.isDirectory) { if (!test) mk(o, safe(dest, e.name)); continue }
+                    if (test) { drain(o) { z.read(it).also { n -> if (n > 0) m.add(n) } }; continue }
+                    val out = target(o, dest, e.name)
+                    if (out == null) { m.skip(e.size); continue }
+                    write(o, out, if (e.hasLastModifiedDate()) e.lastModifiedDate.time else 0L) { b -> z.read(b).also { n -> if (n > 0) m.add(n) } }
                 }
             }
         } catch (e: IOException) { throw mapPw(e, pw) }
         catch (e: RuntimeException) { if (pw != null) throw NeedPassword(true) else throw e }
     }
 
-    private fun extractRar(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+    private fun extractRar(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, o: Opts, progress: (Int) -> Unit) {
         try {
             com.github.junrar.Archive(src, pw).use { a ->
                 if (pw == null && a.fileHeaders.any { it.isEncrypted }) throw NeedPassword(false)
                 val hs = a.fileHeaders.filter { wanted(it.fileName, only) }
-                if (!test) dest.mkdirs()
-                hs.forEachIndexed { i, h ->
+                val m = Meter(hs.sumOf { if (it.isDirectory) 0L else it.fullUnpackSize }, progress)
+                if (!test) mk(o, dest)
+                for (h in hs) {
+                    o.task?.check()
                     val name = h.fileName.replace('\\', '/')
-                    if (h.isDirectory) { if (!test) safe(dest, name).mkdirs() }
-                    else if (test) a.extractFile(h, nullOut)
-                    else { val out = safe(dest, name); out.parentFile?.mkdirs(); FileOutputStream(out).use { o -> a.extractFile(h, o) } }
-                    progress((i + 1) * 100 / hs.size)
+                    if (h.isDirectory) { if (!test) mk(o, safe(dest, name)); continue }
+                    if (test) { a.extractFile(h, MeterOut(nullOut, m, o.task)); continue }
+                    val out = target(o, dest, name)
+                    if (out == null) { m.skip(h.fullUnpackSize); continue }
+                    sink(o, out, h.mTime?.time ?: 0L) { s -> a.extractFile(h, MeterOut(s, m, o.task)) }
                 }
             }
-        } catch (e: Exception) { throw rarErr(e, pw) }
+        } catch (e: Exception) { if (cancelled(e)) throw Cancelled(); throw rarErr(e, pw) }
     }
 
     private val nullOut = object : OutputStream() { override fun write(b: Int) {} override fun write(b: ByteArray, off: Int, len: Int) {} }
 
-    private fun extractIso(src: File, dest: File, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+    private fun extractIso(src: File, dest: File, only: Set<String>?, test: Boolean, o: Opts, progress: (Int) -> Unit) {
         val img = IsoImage(src)
         val ns = img.nodes().filter { wanted(it.path, only) }
-        val total = ns.sumOf { if (it.dir) 0L else it.size }.coerceAtLeast(1)
-        var done = 0L
-        if (!test) dest.mkdirs()
+        val m = Meter(ns.sumOf { if (it.dir) 0L else it.size }, progress)
+        if (!test) mk(o, dest)
         RandomAccessFile(src, "r").use { raf ->
             for (n in ns) {
-                if (n.dir) { if (!test) safe(dest, n.path).mkdirs(); continue }
-                val tick = { c: Int -> done += c; progress((done * 100 / total).toInt().coerceIn(0, 100)) }
-                if (test) img.copy(raf, n, nullOut, tick)
-                else { val out = safe(dest, n.path); out.parentFile?.mkdirs(); FileOutputStream(out).use { o -> img.copy(raf, n, o, tick) } }
+                o.task?.check()
+                if (n.dir) { if (!test) mk(o, safe(dest, n.path)); continue }
+                val tick = { c: Int -> m.add(c); o.task?.check() }
+                if (test) { img.copy(raf, n, nullOut, tick); continue }
+                val out = target(o, dest, n.path)
+                if (out == null) { m.skip(n.size); continue }
+                sink(o, out, n.time) { s -> img.copy(raf, n, s, tick) }
             }
         }
     }
 
-    private fun extractCab(src: File, dest: File, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+    private fun extractCab(src: File, dest: File, only: Set<String>?, test: Boolean, o: Opts, progress: (Int) -> Unit) {
         val cab = CabFile(src)
         val ns = cab.files.filter { wanted(it.name, only) }
-        val total = ns.sumOf { it.size }.coerceAtLeast(1)
-        var done = 0L
-        if (!test) dest.mkdirs()
+        val m = Meter(ns.sumOf { it.size }, progress)
+        val outs = HashMap<CabFile.Ent, File>()
+        if (!test) mk(o, dest)
         cab.extract(ns, { e ->
-            if (test) nullOut else { val out = safe(dest, e.name); out.parentFile?.mkdirs(); FileOutputStream(out) }
-        }) { c -> done += c; progress((done * 100 / total).toInt().coerceIn(0, 100)) }
+            if (test) nullOut
+            else {
+                val out = target(o, dest, e.name)
+                if (out == null) null
+                else { mk(o, out.parentFile); if (!out.exists()) o.created += out; o.written += out; outs[e] = out; FileOutputStream(out) }
+            }
+        }, { e -> outs[e]?.let { if (e.time > 0) it.setLastModified(e.time) } }) { c -> m.add(c); o.task?.check() }
     }
 
     // ---------------------------------------------------------------- create
-    private class Prog(val total: Long, val cb: (Int) -> Unit) {
+    private class Prog(val total: Long, val cb: (Int) -> Unit, val task: Task? = null) {
         var done = 0L; var last = -1
-        fun add(n: Int) { done += n; val p = (done * 100 / total).toInt().coerceAtMost(100); if (p != last) { last = p; cb(p) } }
+        fun add(n: Int) { task?.check(); done += n; val p = (done * 100 / total).toInt().coerceAtMost(100); if (p != last) { last = p; cb(p) } }
     }
     private fun copy(i: InputStream, o: OutputStream, p: Prog) { val b = buffer.get()!!; while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); p.add(n) } }
 
@@ -396,11 +529,11 @@ object Archive {
     }
 
     /** [level]: 0 store, 1 fast, 5 normal, 7 maximum, 9 ultra. [pw] only for zip (AES-256). */
-    fun compress(paths: List<String>, out: File, fmt: Format, level: Int, pw: String? = null, progress: (Int) -> Unit = {}, split: Long = 0L) {
+    fun compress(paths: List<String>, out: File, fmt: Format, level: Int, pw: String? = null, progress: (Int) -> Unit = {}, split: Long = 0L, task: Task? = null) {
         try {
-            if (fmt == Format.ZIP && pw != null) { zipEncrypted(paths, out, level, pw, progress); if (split > 0) splitFile(out, split); progress(100); return }
+            if (fmt == Format.ZIP && pw != null) { zipEncrypted(paths, out, level, pw, progress, task); if (split > 0) splitFile(out, split); progress(100); return }
             val fs = files(paths)
-            val p = Prog(fs.sumOf { if (it.first.isFile) it.first.length() else 0L }.coerceAtLeast(1), progress)
+            val p = Prog(fs.sumOf { if (it.first.isFile) it.first.length() else 0L }.coerceAtLeast(1), progress, task)
             when (fmt) {
                 Format.ZIP -> ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use { z ->
                     z.setLevel(level)
@@ -499,7 +632,7 @@ object Archive {
         } catch (e: ZipException) { throw if (e.type == ZipException.Type.WRONG_PASSWORD) NeedPassword(true) else e }
     }
 
-    private fun zipEncrypted(paths: List<String>, out: File, level: Int, pw: String, progress: (Int) -> Unit) {
+    private fun zipEncrypted(paths: List<String>, out: File, level: Int, pw: String, progress: (Int) -> Unit, task: Task?) {
         ZipFile(out, pw.toCharArray()).use { z ->
             val prm = ZipParameters().apply {
                 if (level == 0) compressionMethod = CompressionMethod.STORE
@@ -507,6 +640,7 @@ object Archive {
                 isEncryptFiles = true; encryptionMethod = EncryptionMethod.AES; aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
             }
             paths.forEachIndexed { i, p ->
+                task?.check()
                 val f = File(p)
                 if (f.isDirectory) z.addFolder(f, prm) else z.addFile(f, prm)
                 progress((i + 1) * 100 / paths.size)
@@ -523,7 +657,7 @@ private fun u32(b: ByteArray, o: Int): Long =
 
 /** Minimal ISO 9660 reader: Joliet (long Unicode names) first, then Rock Ridge names, then plain 8.3. Also opens .img files that hold an ISO. */
 private class IsoImage(val file: File) {
-    class Node(val path: String, val dir: Boolean, val size: Long, val lba: Long)
+    class Node(val path: String, val dir: Boolean, val size: Long, val lba: Long, val time: Long = 0L)
 
     fun nodes(): List<Node> {
         RandomAccessFile(file, "r").use { raf ->
@@ -558,6 +692,12 @@ private class IsoImage(val file: File) {
                     if (rl == 0) { p = (p / 2048 + 1) * 2048; continue }
                     if (rl < 34 || p + rl > data.size) break
                     val elba = u32(data, p + 2); val esize = u32(data, p + 10)
+                    val etime = try {
+                        java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC")).apply {
+                            clear(); set(1900 + (data[p + 18].toInt() and 0xFF), ((data[p + 19].toInt() and 0xFF) - 1).coerceIn(0, 11), (data[p + 20].toInt() and 0xFF).coerceAtLeast(1),
+                                data[p + 21].toInt() and 0xFF, data[p + 22].toInt() and 0xFF, data[p + 23].toInt() and 0xFF)
+                        }.timeInMillis
+                    } catch (_: Exception) { 0L }
                     val isDir = (data[p + 25].toInt() and 2) != 0
                     val nl = data[p + 32].toInt() and 0xFF
                     val first = data[p + 33].toInt()
@@ -581,8 +721,8 @@ private class IsoImage(val file: File) {
                         }
                         name = name.replace('/', '_')
                         val path = prefix + name
-                        if (isDir) { out += Node("$path/", true, 0, elba); walk(elba, esize, "$path/", depth + 1) }
-                        else out += Node(path, false, esize, elba)
+                        if (isDir) { out += Node("$path/", true, 0, elba, etime); walk(elba, esize, "$path/", depth + 1) }
+                        else out += Node(path, false, esize, elba, etime)
                     }
                     p += rl
                 }
@@ -607,7 +747,7 @@ private class IsoImage(val file: File) {
 /** Minimal Microsoft CAB reader: stored and MSZIP folders (LZX / Quantum cabinets are rejected with a clear message). Single-cabinet only. */
 private class CabFile(val file: File) {
     class Fol(val off: Long, val blocks: Int, val type: Int)
-    class Ent(val name: String, val size: Long, val folder: Int, val off: Long)
+    class Ent(val name: String, val size: Long, val folder: Int, val off: Long, val time: Long = 0L)
 
     val folders = ArrayList<Fol>()
     val files = ArrayList<Ent>()
@@ -639,7 +779,11 @@ private class CabFile(val file: File) {
                 while (true) { val c = r.read(); if (c <= 0) break; nb.write(c) }
                 if (fi >= 0xFFFD) throw IOException("Multi-part CAB is not supported")
                 val name = String(nb.toByteArray(), if ((attr and 0x80) != 0) Charsets.UTF_8 else Charsets.ISO_8859_1).replace('\\', '/')
-                files += Ent(name, u32(x, 0), fi, u32(x, 4))
+                val dd = u16(x, 10); val tt = u16(x, 12)
+                val mt = try {
+                    java.util.GregorianCalendar().apply { clear(); set(1980 + (dd shr 9), ((dd shr 5) and 15) - 1, dd and 31, tt shr 11, (tt shr 5) and 63, (tt and 31) * 2) }.timeInMillis
+                } catch (_: Exception) { 0L }
+                files += Ent(name, u32(x, 0), fi, u32(x, 4), mt)
             }
         }
     }
@@ -704,7 +848,7 @@ private class CabFile(val file: File) {
     }
 
     /** [open] returns where an entry goes (null = skip it); [tick] gets the bytes written. */
-    fun extract(sel: List<Ent>, open: (Ent) -> OutputStream?, tick: (Int) -> Unit) {
+    fun extract(sel: List<Ent>, open: (Ent) -> OutputStream?, done: (Ent) -> Unit, tick: (Int) -> Unit) {
         RandomAccessFile(file, "r").use { r ->
             val buf = ByteArray(65536)
             for ((fi, group) in sel.groupBy { it.folder }) {
@@ -727,6 +871,7 @@ private class CabFile(val file: File) {
                             }
                         } finally { if (o is FileOutputStream) o.close() }
                         pos += e.size
+                        done(e)
                     }
                 } finally { fs.close() }
             }

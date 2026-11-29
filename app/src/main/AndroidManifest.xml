@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <application android:allowBackup="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
@@ -91,6 +94,8 @@
                 <data android:pathPattern=".*\\.pptx" />
             </intent-filter>
         </activity>
+        <!-- keeps the process alive (and offers Cancel) while an extract / copy / compress runs -->
+        <service android:name=".WorkService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".ViewerActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fp"
             android:exported="false" android:grantUriPermissions="true">

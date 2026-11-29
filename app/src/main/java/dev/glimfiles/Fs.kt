@@ -67,24 +67,74 @@ object Fs {
         return File(dir, "${f.nameWithoutExtension} ($i)$ext").path
     }
 
-    fun copy(src: String, dstDir: String) {
-        val dst = uniq(dstDir, File(src).name)
-        if (root && (!File(src).canRead() || !File(dstDir).canWrite())) ok(Sh.run("cp -a ${Sh.q(src)} ${Sh.q(dst)}", true))
-        else File(src).copyRecursively(File(dst))
+    /** A folder can't go into itself or one of its own subfolders (copying would never end, moving could lose data). */
+    fun guard(src: String, dstDir: String, move: Boolean) {
+        val s = File(src)
+        if (!s.isDirectory) return
+        val a = try { s.canonicalPath } catch (_: IOException) { s.absolutePath }
+        val b = try { File(dstDir).canonicalPath } catch (_: IOException) { File(dstDir).absolutePath }
+        if (b == a || b.startsWith(a.trimEnd('/') + "/")) throw IOException("Can't ${if (move) "move" else "copy"} \"${s.name}\" into itself")
     }
 
-    fun move(src: String, dstDir: String) {
-        if (File(src).parent == dstDir) return
+    /** Whether files can be created in [d] (or, if it doesn't exist yet, in the nearest folder above it that does). */
+    fun canWriteTo(d: File): Boolean = generateSequence(d) { it.parentFile }.firstOrNull { it.exists() }?.canWrite() == true
+
+    /** Plain copy with cancel, keeping modification times; symlinks are re-created, never followed. */
+    private fun copyTree(src: File, dst: File, task: Task?) {
+        task?.check()
+        val sp = src.toPath()
+        if (java.nio.file.Files.isSymbolicLink(sp)) {
+            try { java.nio.file.Files.createSymbolicLink(dst.toPath(), java.nio.file.Files.readSymbolicLink(sp)) } catch (_: Exception) { }
+            return
+        }
+        if (src.isDirectory) {
+            if (!dst.mkdirs() && !dst.isDirectory) throw IOException("Can't create ${dst.name}")
+            val kids = src.listFiles() ?: throw IOException("Can't read ${src.name}")
+            for (k in kids) copyTree(k, File(dst, k.name), task)
+        } else {
+            java.io.FileInputStream(src).use { i ->
+                java.io.FileOutputStream(dst).use { o ->
+                    val b = ByteArray(65536)
+                    while (true) { task?.check(); val n = i.read(b); if (n < 0) break; o.write(b, 0, n) }
+                }
+            }
+        }
+        dst.setLastModified(src.lastModified())
+    }
+
+    /** Returns where the copy landed. */
+    fun copy(src: String, dstDir: String, task: Task? = null): String {
+        guard(src, dstDir, false)
         val dst = uniq(dstDir, File(src).name)
-        if (root && (!parentWritable(src) || !File(dstDir).canWrite())) { ok(Sh.run("mv ${Sh.q(src)} ${Sh.q(dst)}", true)); return }
-        if (!File(src).renameTo(File(dst))) { File(src).copyRecursively(File(dst)); File(src).deleteRecursively() }
+        if (root && (!File(src).canRead() || !File(dstDir).canWrite())) ok(Sh.run("cp -a ${Sh.q(src)} ${Sh.q(dst)}", true))
+        else try { copyTree(File(src), File(dst), task) } catch (t: Throwable) { File(dst).deleteRecursively(); throw t }
+        Media.scan(File(dst))
+        return dst
+    }
+
+    /** Returns where the item landed. A move that has to copy first only removes the original once the copy is complete. */
+    fun move(src: String, dstDir: String, task: Task? = null): String {
+        if (File(src).parent == dstDir) return src
+        guard(src, dstDir, true)
+        val dst = uniq(dstDir, File(src).name)
+        if (root && (!parentWritable(src) || !File(dstDir).canWrite())) ok(Sh.run("mv ${Sh.q(src)} ${Sh.q(dst)}", true))
+        else if (!File(src).renameTo(File(dst))) {
+            try { copyTree(File(src), File(dst), task) } catch (t: Throwable) { File(dst).deleteRecursively(); throw t }
+            if (!File(src).deleteRecursively()) throw IOException("Copied, but couldn't remove the original ${File(src).name}")
+        }
+        Media.remove(src); Media.scan(File(dst))
+        return dst
     }
 
     fun delete(p: String) {
         if (!(parentWritable(p) && File(p).deleteRecursively())) {
             if (root) ok(Sh.run("rm -rf ${Sh.q(p)}", true)) else throw IOException("Can't delete ${File(p).name}")
         }
+        Media.remove(p)
     }
+
+    /** Puts the contents of [src] (a staging folder) into [dst] as root, for folders the app itself can't write to. */
+    fun install(src: File, dst: File) = ok(Sh.run("mkdir -p ${Sh.q(dst.path)} && cp -rf ${Sh.q(src.path)}/. ${Sh.q(dst.path)}/", true))
 
     fun mkdir(p: String) { if (!File(p).mkdirs()) { if (root) ok(Sh.run("mkdir -p ${Sh.q(p)}", true)) else throw IOException("Can't create folder") } }
 
@@ -97,6 +147,7 @@ object Fs {
         val dst = File(File(p).parentFile, newName)
         if (dst.exists()) throw IOException("\"$newName\" already exists")
         if (!File(p).renameTo(dst)) { if (root) ok(Sh.run("mv ${Sh.q(p)} ${Sh.q(dst.path)}", true)) else throw IOException("Can't rename") }
+        Media.remove(p); Media.scan(dst)
     }
 
     fun chmod(p: String, mode: String) {

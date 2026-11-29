@@ -30,6 +30,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.widget.NestedScrollView
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -44,6 +45,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.R as MR
 import java.io.File
+import java.io.IOException
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
@@ -67,7 +69,11 @@ private fun grouped(kind: Int) = kind == 1 || kind == 6 || kind == 7
 private var restoreCwd: String? = null
 
 class MainActivity : AppCompatActivity() {
-    private val ex = Executors.newSingleThreadExecutor()
+    private val ex = Executors.newSingleThreadExecutor()          // navigation only: folder loads and the home sweep never queue behind heavy work
+    private val pool = Executors.newFixedThreadPool(3)           // extract, copy, compress, delete, archive listing
+    private var active = 0                                       // jobs running now (the capsule closes only when the last one ends)
+    private var homeAgain = false
+    private val refreshIdx = Runnable { loadHome(true); if (cwd.startsWith("@") && cwd != "@settings") load(cwd) }
     private val thumbEx = Executors.newFixedThreadPool(2)
     private val thumbs = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 16).toInt().coerceIn(4 shl 20, 48 shl 20)) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -211,6 +217,8 @@ class MainActivity : AppCompatActivity() {
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pageBg))      // whatever shows behind the bars is the page colour, never white
         prefs = getSharedPreferences("glimfiles", MODE_PRIVATE)
         Archive.tmp = cacheDir
+        Media.ctx = applicationContext
+        Media.onIndexed = { ui.removeCallbacks(refreshIdx); ui.postDelayed(refreshIdx, 500) }
         Fs.root = prefs.getBoolean("root", false)
         hidden = prefs.getBoolean("hidden", false)
         cols = prefs.getBoolean("cols", false)
@@ -240,7 +248,11 @@ class MainActivity : AppCompatActivity() {
         restoreCwd?.let { restoreCwd = null; if (it != "") load(it) }
         if (b == null) handleExternal()
         // root-file copies made for viewers (see Fs.readable) used to pile up in the cache forever
-        ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.deleteRecursively() } } catch (_: Throwable) {} }
+        ex.execute {
+            try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { (it.name.startsWith("open_") || it.name.startsWith("xr_")) && it.lastModified() < old }?.forEach { it.deleteRecursively() } } catch (_: Throwable) {}
+            // staging folders of extractions the system killed half way
+            if (!Jobs.any()) try { synchronized(prefs) { prefs.getStringSet("parts", emptySet())?.forEach { File(it).deleteRecursively() }; prefs.edit().remove("parts").apply() } } catch (_: Throwable) {}
+        }
     }
 
     /**
@@ -269,7 +281,7 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(rootView)
     }
 
-    override fun onDestroy() { ui.removeCallbacks(searchRun); thumbEx.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { ui.removeCallbacks(searchRun); ui.removeCallbacks(refreshIdx); thumbEx.shutdownNow(); super.onDestroy() }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lastX = ev.rawX; lastY = ev.rawY }
@@ -419,6 +431,10 @@ class MainActivity : AppCompatActivity() {
 
         island = Island(this, { stage }, ColorUtils.setAlphaComponent(glassFill(), if (night) 0xB4 else 0xE6), onSurface, primary, medium)
         root.addView(island, FrameLayout.LayoutParams(minOf(320.dp, resources.displayMetrics.widthPixels - 56.dp), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 100.dp })   // fixed width, centred, balanced side margins
+        island.setOnClickListener {
+            if (Jobs.any()) MaterialAlertDialogBuilder(this).setTitle("Cancel this operation?").setMessage("Files already written by it are removed.")
+                .setPositiveButton("Cancel it") { _, _ -> Jobs.cancelAll() }.setNegativeButton("Keep going", null).show()
+        }
         setContentView(root)
         ensureFullBleed()
         root.post { ensureFullBleed() }
@@ -640,12 +656,13 @@ class MainActivity : AppCompatActivity() {
     private var homeAt = 0L
     private fun loadHome(force: Boolean = false) {
         if (!force && catCounts.isNotEmpty() && SystemClock.uptimeMillis() - homeAt < 10_000) { splashReady = true; return }      // resume from a dialog / viewer: no MediaStore sweep
-        if (homeBusy) return                         // onCreate + onResume + load("") used to queue three identical MediaStore sweeps
+        if (homeBusy) { if (force) homeAgain = true; return }      // onCreate + onResume + load("") used to queue three identical MediaStore sweeps
         homeBusy = true
         ex.execute {
             val c = try { Cat.defs.associate { it.id to Cat.count(this, it.id) } } catch (_: Throwable) { emptyMap() }
             ui.post {
-                homeBusy = false; homeAt = SystemClock.uptimeMillis(); if (cwd == "" && c != catCounts) { catCounts = c; buildRows() }
+                homeBusy = false; homeAt = SystemClock.uptimeMillis(); if (c != catCounts) { catCounts = c; if (cwd == "") buildRows() }
+                if (homeAgain) { homeAgain = false; loadHome(true) }
                 list.post { splashReady = true }          // rows are laid out by then: the splash can let go
             }
         }
@@ -1240,7 +1257,7 @@ class MainActivity : AppCompatActivity() {
             listOf(
                 SheetRow("Extract here", R.drawable.ic_extract) { extractFlow(e, File(here), null) },
                 SheetRow("Extract to \"$base\"", R.drawable.ic_add) { extractFlow(e, File(Fs.uniq(here, base)), null) },
-                SheetRow("Extract to…", R.drawable.ic_move) { askPath("Extract to", File(here, base).path) { p -> extractFlow(e, File(p), null) } },
+                SheetRow("Extract to…", R.drawable.ic_move) { pickFolder("Extract to", File(here), base, "Extract") { d -> extractFlow(e, d, null) } },
             ),
             listOf(
                 SheetRow("Test archive", R.drawable.ic_check) { extractFlow(e, File(cacheDir, "test"), null, test = true) },
@@ -1250,39 +1267,90 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Extract (all or [only] some entries) or test, with live percent in the capsule, and a password prompt when needed. */
-    private fun extractFlow(e: Entry, dest: File, only: Set<String>?, pw: String? = null, test: Boolean = false) {
-        val label = if (test) "Testing…" else "Extracting…"
-        island.show(label, true)
-        ex.execute {
-            var last = -1
-            val err: Throwable? = try {
-                Archive.extract(Fs.readable(e.path, cacheDir), dest, pw, only, test) { pct ->
-                    if (pct != last) { last = pct; ui.post { island.progress(pct) } }
-                }
-                null
-            } catch (t: Throwable) { t }
-            ui.post {
-                when {
-                    err == null -> island.finish(if (test) "Archive is OK" else "Done")
-                    err is NeedPassword -> { island.hideNow(); dest.delete(); askPassword(e.name, err.wrong) { p -> extractFlow(e, dest, only, p, test) } }
-                    else -> { island.hideNow(); toast(err.message ?: "Error") }
-                }
-                if (cwd != "") load(cwd) else buildRows()
+    private fun extractFlow(e: Entry, dest: File, only: Set<String>?, pw: String? = null, test: Boolean = false) = extractBatch(listOf(e to dest), only, pw, test)
+
+    /** Several archives in one go: one capsule, "Extracting 2/5", progress over the whole batch, one failure doesn't stop the rest. */
+    private fun extractBatch(items: List<Pair<Entry, File>>, only: Set<String>? = null, pw: String? = null, test: Boolean = false) {
+        if (items.isEmpty()) return
+        val n = items.size
+        val verb = if (test) "Testing" else "Extracting"
+        val needPw = ArrayList<Pair<Entry, File>>()
+        var wrong = false
+        runJob("$verb…", true, finishMsg = { if (needPw.isNotEmpty()) null else if (test) "Archive is OK" else "Done" }, onDone = { err ->
+            if (err == null && needPw.isNotEmpty()) askPassword(needPw[0].first.name, wrong) { p -> extractBatch(needPw.toList(), only, p, test) }
+        }) { task, prog ->
+            val errs = ArrayList<String>()
+            items.forEachIndexed { i, (e, dest) ->
+                task.check()
+                if (n > 1 && active == 1) ui.post { if (active == 1) island.update("$verb ${i + 1}/$n…") }
+                try { extractOne(e, dest, only, pw, test, task) { p -> prog((i * 100 + p) / n) } }
+                catch (x: Cancelled) { throw x }
+                catch (x: NeedPassword) { needPw += e to dest; wrong = x.wrong }
+                catch (x: Exception) { errs += if (n > 1) "${e.name}: ${x.message ?: "Error"}" else (x.message ?: "Error") }
             }
+            if (errs.isNotEmpty()) throw IOException(errs.joinToString("\n"))
         }
     }
 
-    private fun browseArchive(e: Entry, pw: String? = null) {
-        island.show("Reading…")
-        ex.execute {
-            val res = try { Result.success(Archive.list(Fs.readable(e.path, cacheDir), pw)) } catch (t: Throwable) { Result.failure(t) }
-            ui.post {
-                island.hideNow()
-                res.onSuccess { showArchive(e, it, pw) }.onFailure { t ->
-                    if (t is NeedPassword) askPassword(e.name, t.wrong) { p -> browseArchive(e, p) } else toast(t.message ?: "Error")
-                }
-            }
+    /**
+     * One archive. New folders are built in a hidden staging folder and renamed into place at the end, so cancel, a wrong password
+     * or a kill never leaves half an extraction behind; folders the app can't write to go through su; clashes ask once.
+     */
+    private fun extractOne(e: Entry, dest: File, only: Set<String>?, pw: String?, test: Boolean, task: Task, prog: (Int) -> Unit) {
+        val src = Fs.readable(e.path, cacheDir)
+        if (test) { Archive.extract(src, dest, pw, only, true, Opts(task), prog); return }
+        val viaRoot = Fs.root && !Fs.canWriteTo(dest)
+        val fresh = !Fs.exists(dest.path)
+        val parent = dest.parentFile
+        val staged = !viaRoot && fresh && parent != null && parent.canWrite()
+        val work = when { viaRoot -> File(cacheDir, "xr_" + System.nanoTime()); staged -> File(parent, "." + dest.name + ".glimpart"); else -> dest }
+        val chk: (File) -> Boolean = if (viaRoot) ({ f: File -> Fs.exists(File(dest, f.relativeTo(work).path).path) }) else ({ f: File -> f.exists() })
+        val o = Opts(task, { f -> askConflict(f.name) }, chk)
+        if (work != dest) { work.deleteRecursively(); track(work, true) }
+        var ok = false
+        try {
+            Archive.extract(src, work, pw, only, false, o, prog)
+            if (viaRoot) Fs.install(work, dest)
+            else if (staged && !work.renameTo(dest)) throw IOException("Couldn't finish extracting to ${dest.name}")
+            ok = true
+        } finally {
+            if (!ok) {
+                o.created.asReversed().forEach { it.delete() }              // only what this run created, files first, then empty folders
+                if (work != dest) work.deleteRecursively() else if (fresh) dest.deleteRecursively()
+            } else if (work != dest) work.deleteRecursively()
+            if (work != dest) track(work, false)
         }
+        Media.scan(o.written.map { if (work != dest) File(dest, it.relativeTo(work).path) else it })
+    }
+
+    /** Remembers staging folders so the next start can clear them if the process was killed mid-extract. */
+    private fun track(f: File, on: Boolean) = synchronized(prefs) {
+        val set = (prefs.getStringSet("parts", emptySet()) ?: emptySet()).toMutableSet()
+        if (on) set += f.path else set -= f.path
+        prefs.edit().putStringSet("parts", set).apply()
+    }
+
+    /** Asked from the worker thread on the first file that already exists; blocks until answered. The answer covers the rest of the archive. */
+    private fun askConflict(name: String): Policy {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var answer = Policy.CANCEL
+        ui.post {
+            if (isDestroyed || isFinishing) { latch.countDown(); return@post }
+            MaterialAlertDialogBuilder(this).setTitle("\"$name\" already exists")
+                .setItems(arrayOf("Replace all", "Keep both", "Skip existing", "Cancel")) { _, i -> answer = Policy.values()[i]; latch.countDown() }
+                .setCancelable(false).show()
+        }
+        latch.await(10, java.util.concurrent.TimeUnit.MINUTES)
+        return answer
+    }
+
+    private fun browseArchive(e: Entry, pw: String? = null) {
+        var res: List<AEntry>? = null
+        runJob("Reading…", false, finishMsg = { null }, reload = false, onDone = { err ->
+            val r = res
+            if (err is NeedPassword) askPassword(e.name, err.wrong) { p -> browseArchive(e, p) }
+            else if (err == null && r != null) showArchive(e, r, pw)
+        }) { _, _ -> res = Archive.list(Fs.readable(e.path, cacheDir), pw) }
     }
 
     /** Folder-by-folder view of an archive. Tap: enter a folder / open a file straight from the archive. Long-press: mark for extract / delete. */
@@ -1343,7 +1411,7 @@ class MainActivity : AppCompatActivity() {
                     val del = origs(picked)
                     rows += SheetRow("Delete ${picked.size} from archive", R.drawable.ic_delete, danger = true) {
                         MaterialAlertDialogBuilder(this).setTitle("Delete from ${e.name}?").setMessage("This can't be undone.")
-                            .setPositiveButton("Delete") { _, _ -> busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw) } }
+                            .setPositiveButton("Delete") { _, _ -> busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw); Media.scan(File(e.path)) } }
                             .setNegativeButton("Cancel", null).show()
                     }
                 }
@@ -1355,22 +1423,17 @@ class MainActivity : AppCompatActivity() {
 
     /** Extracts just this one entry to the cache and opens it (viewer, or another app); nested archives open as archives. */
     private fun openFromArchive(e: Entry, orig: String, pw: String?) {
-        island.show("Opening…", true)
-        ex.execute {
-            val dest = File(cacheDir, "open_" + System.nanoTime())
-            val err: Throwable? = try {
-                Archive.extract(Fs.readable(e.path, cacheDir), dest, pw, setOf(orig)) { pct -> ui.post { island.progress(pct) } }; null
-            } catch (t: Throwable) { t }
-            ui.post {
-                island.hideNow()
-                if (err is NeedPassword) { dest.deleteRecursively(); askPassword(e.name, err.wrong) { p -> openFromArchive(e, orig, p) } }
-                else if (err != null) { dest.deleteRecursively(); toast(err.message ?: "Error") }
-                else {
+        val dest = File(cacheDir, "open_" + System.nanoTime())
+        runJob("Opening…", true, finishMsg = { null }, reload = false, onDone = { err ->
+            when {
+                err is NeedPassword -> { dest.deleteRecursively(); askPassword(e.name, err.wrong) { p -> openFromArchive(e, orig, p) } }
+                err != null -> dest.deleteRecursively()
+                else -> {
                     val f = dest.walkTopDown().firstOrNull { it.isFile }
                     if (f == null) toast("Couldn't extract this item") else open(Entry(f.path, f.name, false, f.length(), f.lastModified(), ""))
                 }
             }
-        }
+        }) { task, prog -> Archive.extract(Fs.readable(e.path, cacheDir), dest, pw, setOf(orig), false, Opts(task), prog) }
     }
 
     /** "Add to archive…": adds the selection to an existing zip, or makes a new one. */
@@ -1385,18 +1448,8 @@ class MainActivity : AppCompatActivity() {
     private fun addZip(items: List<String>, zip: File, pw: String?) {
         val src = items.filter { File(it).canonicalPath != zip.canonicalPath }
         if (src.isEmpty()) return
-        island.show("Adding…", true)
-        ex.execute {
-            var last = -1
-            val err: Throwable? = try { Archive.addToZip(src, zip, pw) { pct -> if (pct != last) { last = pct; ui.post { island.progress(pct) } } }; null } catch (t: Throwable) { t }
-            ui.post {
-                when {
-                    err == null -> island.finish("Done")
-                    err is NeedPassword -> { island.hideNow(); askPassword(zip.name, err.wrong) { p -> addZip(items, zip, p) } }
-                    else -> { island.hideNow(); toast(err.message ?: "Error") }
-                }
-                if (cwd != "") load(cwd) else buildRows()
-            }
+        runJob("Adding…", true, onDone = { err -> if (err is NeedPassword) askPassword(zip.name, err.wrong) { p -> addZip(items, zip, p) } }) { task, prog ->
+            task.check(); Archive.addToZip(src, zip, pw, prog); Media.scan(zip)
         }
     }
 
@@ -1413,6 +1466,115 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this).setTitle(t).setView(box).setPositiveButton("OK") { _, _ ->
             val s = et.text.toString().trim(); if (s.startsWith("/")) ok(s) else toast("Enter a full path")
         }.setNegativeButton("Cancel", null).show()
+    }
+
+    /**
+     * Folder picker sheet, so nobody types a path: jump to a place, walk into folders in place, make a new one, and the button
+     * confirms. With [base] it can also create a folder of that name inside the chosen one (on by default).
+     * [ok] gets the final destination.
+     */
+    private fun pickFolder(title: String, start: File, base: String?, confirm: String, ok: (File) -> Unit) {
+        var cur = generateSequence(start) { it.parentFile }.firstOrNull { it.isDirectory } ?: File(int)
+        var inner = base != null
+        var dlg: android.app.Dialog? = null
+        fun bg(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
+        fun ripple() = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ColorUtils.setAlphaComponent(onSurface, 0x22)), null, android.graphics.drawable.ColorDrawable(Color.BLACK))
+        fun pretty(f: File): String {
+            val sd = sdRoots().firstOrNull { f.path == it || f.path.startsWith("$it/") }
+            return when {
+                f.path == int -> "Internal storage"
+                f.path.startsWith("$int/") -> "Internal storage  ›  " + f.path.removePrefix("$int/").replace("/", "  ›  ")
+                sd != null -> "SD card" + (if (f.path == sd) "" else "  ›  " + f.path.removePrefix("$sd/").replace("/", "  ›  "))
+                else -> f.path
+            }
+        }
+        val places = (listOf("Internal" to File(int), "Downloads" to File(int, "Download"), "Documents" to File(int, "Documents"), "Pictures" to File(int, "Pictures"), "DCIM" to File(int, "DCIM")) +
+            sdRoots().mapIndexed { i, p -> (if (i == 0) "SD card" else "SD card ${i + 1}") to File(p) }).filter { it.second.isDirectory }
+
+        val head = TextView(this).apply { text = title; textSize = 17.5f; typeface = bold; setTextColor(onSurface) }
+        val where = TextView(this).apply { textSize = 13f; typeface = medium; setTextColor(onSurfaceVar); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.START }
+        val chipRow = LinearLayout(this).apply { setPadding(16.dp, 0, 16.dp, 0) }
+        val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(chipRow) }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val card = FrameLayout(this).apply { background = bg(tonal, 24); clipToOutline = true; addView(listBox) }
+        val scroll = object : NestedScrollView(this) {
+            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(300.dp, View.MeasureSpec.AT_MOST))
+        }.apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; setPadding(10.dp, 0, 10.dp, 0); clipToPadding = false; addView(card) }
+        val toggle = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(18.dp, 10.dp, 16.dp, 10.dp); background = bg(tonal, 20); foreground = ripple(); clipToOutline = true
+        }
+        val toggleTitle = TextView(this).apply { textSize = 15.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        val tick = ImageView(this).apply { setImageResource(R.drawable.ic_check); setColorFilter(primary) }
+        toggle.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(toggleTitle)
+            addView(TextView(this@MainActivity).apply { text = "Keeps the files together in their own folder"; textSize = 12.5f; typeface = medium; setTextColor(onSurfaceVar) })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        toggle.addView(tick, LinearLayout.LayoutParams(22.dp, 22.dp))
+        if (base == null) toggle.visibility = View.GONE
+        toggleTitle.text = "New folder \u201C$base\u201D"
+
+        fun target(): File = if (inner && base != null) File(Fs.uniq(cur.path, base)) else cur
+
+        fun row(label: String, sub: String?, icon: View?, chevron: Boolean, click: () -> Unit): View = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(14.dp, 0, 14.dp, 0); minimumHeight = 56.dp; foreground = ripple()
+            if (icon != null) addView(icon, LinearLayout.LayoutParams(34.dp, 34.dp).apply { marginEnd = 14.dp })
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 8.dp, 0, 8.dp) }
+            col.addView(TextView(this@MainActivity).apply { text = label; textSize = 16.5f; typeface = medium; setTextColor(onSurface); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE })
+            if (sub != null) col.addView(TextView(this@MainActivity).apply { text = sub; textSize = 12.5f; typeface = medium; setTextColor(onSurfaceVar) })
+            addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            if (chevron) addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_chevron); setColorFilter(onSurfaceVar); alpha = 0.7f }, LinearLayout.LayoutParams(20.dp, 20.dp))
+            setOnClickListener { click() }
+        }
+
+        fun render(): Unit {
+            where.text = "\u2192  " + pretty(target())
+            tick.visibility = if (inner) View.VISIBLE else View.INVISIBLE
+            chipRow.removeAllViews()
+            places.forEach { (name, f) ->
+                val on = cur.path == f.path || cur.path.startsWith(f.path.trimEnd('/') + "/")
+                chipRow.addView(TextView(this).apply {
+                    text = name; textSize = 13.5f; typeface = medium; setPadding(15.dp, 8.dp, 15.dp, 8.dp)
+                    setTextColor(if (on) primary else onSurface); background = bg(if (on) ColorUtils.setAlphaComponent(primary, 0x26) else tonal, 20)
+                    setOnClickListener { cur = f; render() }
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 8.dp })
+            }
+            listBox.removeAllViews()
+            val rows = ArrayList<View>()
+            if (places.none { it.second.path == cur.path } && cur.parentFile != null)
+                rows += row("Back", cur.parentFile!!.name.ifEmpty { "/" }, ImageView(this).apply { setImageResource(R.drawable.ic_back); setColorFilter(onSurfaceVar); setPadding(6.dp, 6.dp, 6.dp, 6.dp) }, false) { cur = cur.parentFile!!; render() }
+            val dirs = cur.listFiles()?.filter { it.isDirectory && (hidden || !it.name.startsWith(".")) }?.sortedBy { it.name.lowercase() } ?: emptyList()
+            dirs.forEach { d -> rows += row(d.name, null, FileIcon(this).apply { folder(folderColor(d.path), folderGlyph(d.path)) }, true) { cur = d; render() } }
+            if (dirs.isEmpty()) rows += TextView(this).apply { text = "No folders here"; textSize = 14f; typeface = medium; setTextColor(onSurfaceVar); setPadding(18.dp, 18.dp, 18.dp, 18.dp) }
+            rows.forEachIndexed { i, v ->
+                if (i > 0) listBox.addView(View(this).apply { setBackgroundColor(hair) }, LinearLayout.LayoutParams(-1, 1).apply { marginStart = 64.dp })
+                listBox.addView(v, LinearLayout.LayoutParams(-1, -2))
+            }
+            scroll.scrollTo(0, 0)
+            if (Feel.animationsOn(this)) { listBox.alpha = 0.3f; listBox.animate().alpha(1f).setDuration(160).start() }
+        }
+        toggle.setOnClickListener { inner = !inner; render() }
+
+        val newBtn = TextView(this).apply {
+            text = "New folder"; textSize = 15.5f; typeface = medium; setTextColor(onSurface); gravity = Gravity.CENTER; background = bg(tonal, 26); foreground = ripple(); clipToOutline = true
+            setOnClickListener { ask("New folder", "") { n -> val d = File(cur, n); if (d.isDirectory || d.mkdirs()) { cur = d; render() } else toast("Can't create the folder here") } }
+        }
+        val goBtn = TextView(this).apply {
+            text = confirm; textSize = 16f; typeface = bold; setTextColor(mc(MR.attr.colorOnPrimary, Color.WHITE)); gravity = Gravity.CENTER; background = bg(primary, 26); foreground = ripple(); clipToOutline = true
+            setOnClickListener { val t = target(); dlg?.dismiss(); ok(t) }
+        }
+        val buttons = LinearLayout(this).apply { setPadding(16.dp, 4.dp, 16.dp, 8.dp) }
+        buttons.addView(newBtn, LinearLayout.LayoutParams(0, 52.dp, 1f).apply { marginEnd = 10.dp })
+        buttons.addView(goBtn, LinearLayout.LayoutParams(0, 52.dp, 1.4f))
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20.dp, 8.dp, 20.dp, 12.dp); addView(head); addView(where, LinearLayout.LayoutParams(-2, -2).apply { topMargin = 3.dp }) })
+        box.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 10.dp })
+        box.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        box.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { setMargins(26.dp, 10.dp, 26.dp, 6.dp) })
+        box.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
+        render()
+        dlg = sheet.custom(box)
     }
 
     /** Compress dialog: name, format, level and (zip) password, with progress in the capsule. */
@@ -1443,13 +1605,17 @@ class MainActivity : AppCompatActivity() {
                 val pass = if (f.password) pw.text.toString().ifEmpty { null } else null
                 val out = File(Fs.uniq(dir, n + f.ext))
                 if (selectMode) endSelect()
-                busyP("Compressing…") { prog -> Archive.compress(items, out, f, level, pass, prog, splits[si].second) }
+                runJob("Compressing…", true) { task, prog -> Archive.compress(items, out, f, level, pass, prog, splits[si].second, task); Media.scanSet(out) }
             }.setNegativeButton("Cancel", null).show()
     }
 
     private fun paste() {
         val items = clip; val move = cut; val dir = cwd
-        busy(if (move) "Moving…" else "Copying…") { items.forEach { if (move) Fs.move(it, dir) else Fs.copy(it, dir) }; clip = emptyList() }
+        try { items.forEach { Fs.guard(it, dir, move) } } catch (e: Exception) { toast(e.message ?: "Error"); return }     // a folder into itself: refused before anything is touched
+        runJob(if (move) "Moving…" else "Copying…") { task, _ ->
+            items.forEach { task.check(); if (move) Fs.move(it, dir, task) else Fs.copy(it, dir, task) }
+            clip = emptyList()
+        }
     }
 
     private fun confirmDelete(items: List<String> = sel.toList()) {
@@ -1475,8 +1641,8 @@ class MainActivity : AppCompatActivity() {
         val g3 = mutableListOf<SheetRow>()
         val arcs = sel.mapNotNull { p -> all.firstOrNull { it.path == p } }.filter { Archive.isArchive(it.name) }
         if (arcs.isNotEmpty() && arcs.size == sel.size) {
-            g3 += SheetRow("Extract here", R.drawable.ic_extract) { endSelect(); arcs.forEach { extractFlow(it, File(hereDir(it.path)), null) } }
-            g3 += SheetRow("Extract to folders", R.drawable.ic_add) { endSelect(); arcs.forEach { extractFlow(it, File(Fs.uniq(hereDir(it.path), Archive.baseName(it.name))), null) } }
+            g3 += SheetRow("Extract here", R.drawable.ic_extract) { endSelect(); extractBatch(arcs.map { it to File(hereDir(it.path)) }) }
+            g3 += SheetRow("Extract to folders", R.drawable.ic_add) { endSelect(); extractBatch(arcs.map { it to File(Fs.uniq(hereDir(it.path), Archive.baseName(it.name))) }) }
             if (one != null) {
                 g3 += SheetRow("Open archive", R.drawable.ic_archive) { endSelect(); browseArchive(one) }
                 g3 += SheetRow("Test archive", R.drawable.ic_check) { endSelect(); extractFlow(one, File(cacheDir, "test"), null, test = true) }
@@ -1565,31 +1731,47 @@ class MainActivity : AppCompatActivity() {
         }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun <T> async(job: () -> T, done: (T) -> Unit) = ex.execute {
+    private fun <T> async(job: () -> T, done: (T) -> Unit) = pool.execute {
         try { val r = job(); ui.post { done(r) } } catch (e: Exception) { ui.post { toast(e.message ?: "Error") } }
     }
 
     /** Like [busy], but the job reports percent, shown live in the capsule. */
-    private fun busyP(msg: String, job: ((Int) -> Unit) -> Unit) {
-        island.show(msg, true)
-        ex.execute {
-            var last = -1
-            val err = try { job { pct -> if (pct != last) { last = pct; ui.post { island.progress(pct) } } }; null } catch (e: Exception) { e.message ?: "Error" }
-            ui.post {
-                if (err == null) island.finish("Done") else { island.hideNow(); toast(err) }
-                if (cwd != "") load(cwd) else buildRows()
-            }
-        }
-    }
+    private fun busyP(msg: String, job: ((Int) -> Unit) -> Unit) = runJob(msg, true) { _, prog -> job(prog) }
 
-    /** Runs [job] off the main thread while a floating capsule at the top shows progress, then reloads the folder. */
-    private fun busy(msg: String, job: () -> Unit) {
-        island.show(msg)
-        ex.execute {
-            val err = try { job(); null } catch (e: Exception) { e.message ?: "Error" }
+    /** Runs [job] off the main thread while the floating capsule shows it, then reloads the folder. */
+    private fun busy(msg: String, job: () -> Unit) = runJob(msg) { _, _ -> job() }
+
+    /**
+     * The one place every long operation goes through. Runs [work] on the worker pool under a foreground service (so the system doesn't
+     * kill it), with a cancel flag and percent callback. The capsule opens with the first job and closes when the last one ends.
+     * A password request ([NeedPassword]) is not an error: [onDone] gets it and asks.
+     */
+    private fun runJob(msg: String, determinate: Boolean = false, finishMsg: () -> String? = { "Done" }, reload: Boolean = true, onDone: (Throwable?) -> Unit = {}, work: (Task, (Int) -> Unit) -> Unit) {
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("notifAsked", false) && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("notifAsked", true).apply()
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 71)       // only so the "working" notification (with Cancel) can show
+        }
+        val task = Task()
+        Jobs.begin(applicationContext, task)
+        if (++active == 1) island.show(msg, determinate) else island.update("$active tasks running…")
+        pool.execute {
+            var last = -1
+            val err: Throwable? = try {
+                work(task) { pct -> task.check(); if (pct != last) { last = pct; ui.post { if (active == 1) island.progress(pct) } } }
+                null
+            } catch (t: Throwable) { t }
             ui.post {
-                if (err == null) island.finish("Done") else { island.hideNow(); toast(err) }
-                if (cwd != "") load(cwd) else buildRows()
+                Jobs.end(applicationContext, task); active--
+                if (isDestroyed) return@post
+                when {
+                    err is Cancelled -> { if (active == 0) island.hideNow(); toast("Cancelled") }
+                    err is NeedPassword -> if (active == 0) island.hideNow()
+                    err != null -> { if (active == 0) island.hideNow(); toast(err.message ?: "Error") }
+                    active == 0 -> { val m = finishMsg(); if (m != null) island.finish(m) else island.hideNow() }
+                }
+                if (active > 0) island.update(if (active == 1) "Working…" else "$active tasks running…")
+                onDone(err)
+                if (reload) { if (cwd != "") load(cwd) else buildRows() }
             }
         }
     }
