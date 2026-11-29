@@ -227,6 +227,21 @@ class MainActivity : AppCompatActivity() {
         ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.delete() } } catch (_: Throwable) {} }
     }
 
+    /**
+     * The window must be edge-to-edge: the root draws under both system bars. Some ROMs / AppCompat sub-decors keep a fitsSystemWindows
+     * layer (or leftover padding) above our root after a night-mode recreate, which clips the page at the bar edges. Strip it.
+     */
+    private fun ensureFullBleed() {
+        val fixed = mutableListOf<String>()
+        var v: View? = rootView.parent as? View
+        while (v != null) {
+            val dirty = v.fitsSystemWindows || v.paddingLeft != 0 || v.paddingTop != 0 || v.paddingRight != 0 || v.paddingBottom != 0
+            if (dirty) { fixed += "${v.javaClass.simpleName}(fit=${v.fitsSystemWindows},pt=${v.paddingTop},pb=${v.paddingBottom})"; v.fitsSystemWindows = false; v.setPadding(0, 0, 0, 0) }
+            v = v.parent as? View
+        }
+        if (fixed.isNotEmpty()) { toast("fullbleed: " + fixed.joinToString()); ViewCompat.requestApplyInsets(rootView) }
+    }
+
     /** Blur / dim / ghost leftovers must never survive a (re)create: whatever the previous theme left on the window is wiped. */
     private fun clearStaleFx() {
         if (Build.VERSION.SDK_INT >= 31) { rootView.setRenderEffect(null); stage.setRenderEffect(null); list.setRenderEffect(null) }
@@ -244,6 +259,8 @@ class MainActivity : AppCompatActivity() {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lastX = ev.rawX; lastY = ev.rawY }
         return super.dispatchTouchEvent(ev)
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) ensureFullBleed() }
 
     override fun onResume() { super.onResume(); if (Build.VERSION.SDK_INT >= 31 && morphMenu?.isOpen != true) rootView.setRenderEffect(null); sdCache = null; if (!hasAccess()) { splashReady = true; askAccess() } else if (cwd != "") load(cwd) else loadHome() }
 
@@ -369,6 +386,8 @@ class MainActivity : AppCompatActivity() {
         island = Island(this, { stage }, glassFill(), onSurface, primary, medium)
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 40.dp })
         setContentView(root)
+        ensureFullBleed()
+        root.post { ensureFullBleed() }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
             val s = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             topInset = s.top
@@ -1439,6 +1458,6 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Properties", R.drawable.ic_info) { props(e) }
         m += MenuEntry("Delete", R.drawable.ic_delete, true) { confirmDelete(listOf(e.path)) }
         val unfocus = focusOn(row)
-        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, if (night) 0xC8 else 0xF4), if (night) 0x26FFFFFF else hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
+        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, if (night) 0xC8 else 0xF4), if (night) 0x1AFFFFFF else hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
     }
 }

@@ -140,9 +140,9 @@ class GlowRing(ctx: Context) : View(ctx) {
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         val pos = floatArrayOf(0f, .35f, .65f, 1f)
         // dark mode: flat, just a hint of light on the top-left and bottom-right edges, plus a barely-there inner edge for thickness
-        val cols = if (night) intArrayOf(0x4DFFFFFF, 0x1FFFFFFF, 0x1FFFFFFF, 0x3DFFFFFF) else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
+        val cols = if (night) intArrayOf(0x2BFFFFFF, 0x14FFFFFF, 0x14FFFFFF, 0x22FFFFFF) else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
         p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, pos, Shader.TileMode.CLAMP)
-        if (night) inner.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0x1AFFFFFF, 0x08FFFFFF, 0x08FFFFFF, 0x14FFFFFF), pos, Shader.TileMode.CLAMP)
+        if (night) inner.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0x0FFFFFFF, 0x05FFFFFF, 0x05FFFFFF, 0x0AFFFFFF), pos, Shader.TileMode.CLAMP)
     }
     override fun onDraw(c: Canvas) {
         val i = p.strokeWidth / 2
