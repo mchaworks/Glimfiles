@@ -25,11 +25,13 @@ object Opening {
     private const val SPLASH_SCALE = 0.70f
     /** Flight of the logo into the pill. About as long as Mochy's, so the arc and the blur are actually readable. */
     private const val FLY_MS = 640L
+    /** After arriving the splash mark keeps following the real mark (the pill can still settle a few px) and only then hands over. */
+    private const val TAIL_MS = 400L
     /**
-     * Mochy's mark does not travel in a straight line: it swings sideways first (x leads, with a hair of overshoot) and only then climbs
+     * Mochy's mark does not travel in a straight line: it swings sideways first (x leads and arrives first, no overshoot) and only then climbs
      * (y lags), which draws an arc. Two different curves for the two axes give exactly that.
      */
-    private val flyX = SpringInterpolator(0.74f, 10.5f)
+    private val flyX = PathInterpolator(0.22f, 0f, 0.05f, 1f)
     private val flyY = PathInterpolator(0.40f, 0f, 0.15f, 1f)
     private val flyS = PathInterpolator(0.30f, 0f, 0.10f, 1f)
 
@@ -103,9 +105,10 @@ object Opening {
         var px = sx; var py = sy; var pt = 0L
         var lastRx = -1f; var lastRy = -1f
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = FLY_MS; interpolator = LinearInterpolator()
+            duration = FLY_MS + TAIL_MS; interpolator = LinearInterpolator()
             addUpdateListener {
-                val t = it.animatedFraction
+                val tf = it.animatedFraction * (FLY_MS + TAIL_MS) / FLY_MS      // > 1 during the tail
+                val t = tf.coerceAtMost(1f)
                 logo.getLocationInWindow(loc)                       // read every frame: the pill itself may still be arriving
                 val tx = loc[0] + logo.width / 2f; val ty = loc[1] + logo.height / 2f
                 val x = sx + (tx - sx) * flyX.getInterpolation(t)
@@ -135,7 +138,7 @@ object Opening {
                 val f = flyS.getInterpolation((t / 0.55f).coerceIn(0f, 1f))
                 if (bg != null) bg.alpha = ((1f - f) * 255).toInt() else p.view.alpha = 1f - f
                 // hand over to the real mark in the last stretch: both are at the same spot, so there is no pop
-                logo.alpha = ((t - 0.86f) / 0.14f).coerceIn(0f, 1f)
+                logo.alpha = ((tf - 1.1f) / 0.3f).coerceIn(0f, 1f)
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(a: android.animation.Animator) {
