@@ -28,12 +28,14 @@ object Opening {
     /** After arriving the splash mark keeps following the real mark (the pill can still settle a few px) and only then hands over. */
     private const val TAIL_MS = 400L
     /**
-     * Mochy's mark does not travel in a straight line: it swings sideways first (x leads and arrives first, no overshoot) and only then climbs
-     * (y lags), which draws an arc. Two different curves for the two axes give exactly that.
+     * The mark travels along one smooth arc, not along two independent axes (that drew an "L": all sideways first, then all up).
+     * [flyP] is the progress along the path, and the path itself is the straight line start -> target pushed sideways by a sine bump
+     * ([BOW] of the distance at the middle, zero at both ends), so it leaves and lands cleanly and only curves in between.
      */
-    private val flyX = PathInterpolator(0.22f, 0f, 0.05f, 1f)
-    private val flyY = PathInterpolator(0.40f, 0f, 0.15f, 1f)
+    private val flyP = PathInterpolator(0.30f, 0f, 0.10f, 1f)
     private val flyS = PathInterpolator(0.30f, 0f, 0.10f, 1f)
+    /** How far the arc bulges sideways, as a share of the start-to-target distance. */
+    private const val BOW = 0.16f
 
     fun play(p: SplashScreenViewProvider, content: List<View>, logo: View? = null, pill: View? = null) {
         if (!Feel.animationsOn(p.view.context)) { p.remove(); return }
@@ -114,8 +116,15 @@ object Opening {
                 val t = tf.coerceAtMost(1f)
                 logo.getLocationInWindow(loc)                       // read every frame: the pill itself may still be arriving
                 val tx = loc[0] + logo.width / 2f; val ty = loc[1] + logo.height / 2f
-                val x = sx + (tx - sx) * flyX.getInterpolation(t)
-                val y = sy + (ty - sy) * flyY.getInterpolation(t)
+                val e = flyP.getInterpolation(t)
+                val dx = tx - sx; val dy = ty - sy
+                val len = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+                // unit normal of the path, on the side that first swings toward the target's x (like Mochy's), scaled by the sine bump
+                var nx = dy / len; var ny = -dx / len
+                if (nx * dx < 0f) { nx = -nx; ny = -ny }
+                val bow = sin(PI * e).toFloat() * len * BOW
+                val x = sx + dx * e + nx * bow
+                val y = sy + dy * e + ny * bow
                 val sc = 1f + (logo.width / srcW - 1f) * flyS.getInterpolation(t)
                 icon.scaleX = sc; icon.scaleY = sc; icon.translationX = x - sx; icon.translationY = y - sy
 
