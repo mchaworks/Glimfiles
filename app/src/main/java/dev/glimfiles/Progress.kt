@@ -155,9 +155,20 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
     private val label = TextView(ctx).apply { textSize = 15f; typeface = face; setTextColor(ink); maxLines = 1 }
     private val pct = TextView(ctx).apply { textSize = 14f; typeface = face; setTextColor(ink); alpha = 0f; fontFeatureSettings = "tnum" }
     private val bar = WavyProgress(ctx, accent)
+    private val col = LinearLayout(ctx)
     private var shown = false
     private var gen = 0
     private val hideRun = Runnable { hideNow() }
+
+    /**
+     * Height comes from the content, never from the glass layer: a LiquidGlassView asked to measure inside a wrap_content parent
+     * answers with all the space on offer, which blew this capsule up to the full screen height.
+     */
+    override fun onMeasure(wSpec: Int, hSpec: Int) {
+        val w = MeasureSpec.getSize(wSpec)
+        col.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(col.measuredHeight, MeasureSpec.EXACTLY))
+    }
 
     init {
         addView(glass, LayoutParams(-1, -1))
@@ -168,7 +179,7 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
             addView(label, LinearLayout.LayoutParams(0, -2, 1f))
             addView(pct, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12.dp })
         }
-        val col = LinearLayout(ctx).apply {
+        col.apply {
             orientation = LinearLayout.VERTICAL; setPadding(22.dp, 15.dp, 22.dp, 16.dp)
             addView(row, LinearLayout.LayoutParams(-1, -2))
             addView(bar, LinearLayout.LayoutParams(-1, 14.dp).apply { topMargin = 10.dp })

@@ -532,9 +532,11 @@ class MainActivity : AppCompatActivity() {
                 pillAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = (Feel.bubble.settleMs * 1.15f).toLong(); interpolator = android.view.animation.LinearInterpolator()
                     var canceled = false
+                    var dest = tx
                     addUpdateListener {
                         val t = it.animatedFraction
-                        val dest = barRow.getChildAt(idx)?.let { v -> pillX(v) } ?: tx
+                        // a rebuilt tab has left = 0 until it is laid out: reading that for one frame is what made the bubble vibrate
+                        barRow.getChildAt(idx)?.takeIf { v -> v.width > 0 && v.isLaidOut }?.let { v -> dest = pillX(v) }
                         pill.translationX = from + (dest - from) * Feel.bubble.getInterpolation(t)
                         val s = kotlin.math.sin(Math.PI * t.coerceIn(0f, 1f)).toFloat() * stretch
                         pill.scaleX = 1f + s; pill.scaleY = 1f - s * .35f
@@ -544,7 +546,7 @@ class MainActivity : AppCompatActivity() {
                         override fun onAnimationEnd(a: android.animation.Animator) {
                             if (canceled) return
                             pill.scaleX = 1f; pill.scaleY = 1f
-                            barRow.getChildAt(idx)?.let { v -> pill.translationX = pillX(v) }
+                            barRow.getChildAt(idx)?.takeIf { v -> v.width > 0 && v.isLaidOut }?.let { v -> pill.translationX = pillX(v) }
                         }
                     })
                     start()
