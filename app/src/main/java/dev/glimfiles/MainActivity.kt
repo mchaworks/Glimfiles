@@ -497,8 +497,11 @@ class MainActivity : AppCompatActivity() {
     private fun pillX(c: View) = (barRow.left + c.left + 2.dp).toFloat()
 
     /** Keeps the bubble exactly on its tab when the bar itself is re-laid-out (the + button comes and goes, the row is rebuilt, ...). */
+    private var pillPending = 0      // placePill calls whose post has not run yet
+
     private fun realignPill() {
-        if (pillIdx < 0 || pillAnim?.isRunning == true || bar.isDragging) return
+        // pillIdx is already the new tab while its glide is still queued: realigning now would put the bubble on the target before it starts moving
+        if (pillIdx < 0 || pillPending > 0 || pillAnim?.isRunning == true || bar.isDragging) return
         val c = barRow.getChildAt(pillIdx) ?: return
         if (c.width == 0) return
         val x = pillX(c)
@@ -509,7 +512,9 @@ class MainActivity : AppCompatActivity() {
         if (idx < 0) { pillAnim?.cancel(); if (pillIdx >= 0) { pillIdx = -1; pill.animate().cancel(); pill.animate().alpha(0f).setDuration(140).start() }; return }
         val first = pillIdx < 0; val same = pillIdx == idx
         pillIdx = idx
+        pillPending++
         barRow.post {
+            pillPending--
             val c = barRow.getChildAt(idx) ?: return@post
             if (c.width == 0 || pillIdx != idx) return@post
             // refreshBar often runs twice for one tap; the second call used to snap the bubble to its final spot and kill the glide
