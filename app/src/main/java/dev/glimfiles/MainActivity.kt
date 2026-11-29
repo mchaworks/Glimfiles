@@ -1106,7 +1106,7 @@ class MainActivity : AppCompatActivity() {
         val unit = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurfaceVar); setPadding(6.dp, 0, 0, 0) }
         val used = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
         val total = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
-        val usageFill = if (night) 0xFFF2F2F4.toInt() else 0xFF8E8E93.toInt()      // grey in light mode, white in dark mode
+        val usageFill = if (night) 0xFFF2F2F4.toInt() else 0xFF3A3A3C.toInt()      // dark grey in light mode, white in dark mode
         val usage = UsageBar(context, usageFill, usageFill, (onSurface and 0x00FFFFFF) or (0x14 shl 24))
         var key = ""
         init {
