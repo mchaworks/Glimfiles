@@ -8,5 +8,10 @@
     <color name="g_surface_lowest">#FFFFFF</color>
     <color name="g_on_surface">#1C1C1E</color>
     <color name="g_on_surface_var">#6B6D73</color>
+    <color name="g_on_primary">#FFFFFF</color>
     <color name="g_error">#D93A36</color>
+    <color name="g_splash_bg">#F2F2F4</color>
+    <color name="g_logo_back">#C7C9CF</color>
+    <color name="g_logo_mid">#8E9199</color>
+    <color name="g_logo_front">#3A3C42</color>
 </resources>

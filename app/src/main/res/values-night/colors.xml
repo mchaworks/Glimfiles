@@ -7,5 +7,10 @@
     <color name="g_surface_lowest">#0E0E10</color>
     <color name="g_on_surface">#F2F2F4</color>
     <color name="g_on_surface_var">#9A9CA3</color>
+    <color name="g_on_primary">#1C1C1E</color>
     <color name="g_error">#FF6B63</color>
+    <color name="g_splash_bg">#0F0F10</color>
+    <color name="g_logo_back">#3A3C42</color>
+    <color name="g_logo_mid">#6F727A</color>
+    <color name="g_logo_front">#E8E9EC</color>
 </resources>

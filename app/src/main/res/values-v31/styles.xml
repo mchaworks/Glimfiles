@@ -1,0 +1,14 @@
+<resources>
+    <!-- Android 12+: the window behind a dialog is blurred (silently ignored where the device has no cross-window blur). -->
+    <style name="GlimDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="shapeAppearanceCornerExtraLarge">@style/GlimCorner</item>
+        <item name="buttonBarPositiveButtonStyle">@style/GlimBtnPrimary</item>
+        <item name="buttonBarNegativeButtonStyle">@style/GlimBtnTonal</item>
+        <item name="buttonBarNeutralButtonStyle">@style/GlimBtnTonal</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/GlimDialogTitle</item>
+        <item name="android:windowAnimationStyle">@style/GlimDialogAnim</item>
+        <item name="android:backgroundDimAmount">0.22</item>
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">22dp</item>
+    </style>
+</resources>

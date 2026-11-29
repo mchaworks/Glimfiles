@@ -29,6 +29,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -37,7 +38,6 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.R as MR
@@ -134,6 +134,30 @@ class MainActivity : AppCompatActivity() {
     }
     private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
     private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0xD4 else 0xE0)
+    private val onPrimary by lazy { mc(MR.attr.colorOnPrimary, Color.WHITE) }
+    /** Tonal card colour for grouped rows, inputs and chips inside sheets and dialogs. */
+    private val tonal by lazy { if (night) ColorUtils.blendARGB(surface, Color.WHITE, 0.07f) else pageBg }
+    private val sheet by lazy { GlimSheet(this, SheetStyle(surface, tonal, onSurface, onSurfaceVar, primary, errorC, hair, medium, bold)) { rootView } }
+    private fun <T : EditText> field(v: T): T = v.apply {
+        background = round(tonal, 16); setPadding(16.dp, 13.dp, 16.dp, 13.dp)
+        textSize = 16f; typeface = medium; setTextColor(onSurface); setHintTextColor(onSurfaceVar)
+    }
+    /** Pill chips in a row (replaces the old Spinners): one is selected, [pick] gets its index. */
+    private fun chips(names: List<String>, sel0: Int, pick: (Int) -> Unit): View {
+        var cur = sel0
+        val row = LinearLayout(this).apply { setPadding(0, 6.dp, 0, 2.dp) }
+        fun paint() = names.indices.forEach { i ->
+            (row.getChildAt(i) as TextView).apply { background = round(if (i == cur) primary else tonal, 18); setTextColor(if (i == cur) onPrimary else onSurface) }
+        }
+        names.forEachIndexed { i, n ->
+            row.addView(TextView(this).apply {
+                text = n; textSize = 14.5f; typeface = medium; gravity = Gravity.CENTER; setPadding(16.dp, 0, 16.dp, 0)
+                setOnClickListener { cur = i; paint(); pick(i) }; Feel.squish(this, 1.06f, 0.93f)
+            }, LinearLayout.LayoutParams(-2, 36.dp).apply { marginEnd = 8.dp })
+        }
+        paint()
+        return HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+    }
     private val int get() = Environment.getExternalStorageDirectory().path
     private val virtual get() = cwd.startsWith("@")
     /** Same hue family as the wallpaper-driven accent, so fixed colours stop fighting Material You. */
@@ -142,7 +166,17 @@ class MainActivity : AppCompatActivity() {
     private var sdCache: List<String>? = null
     private fun sdRoots() = sdCache ?: getExternalFilesDirs(null).drop(1).filterNotNull().map { it.path.substringBefore("/Android") }.also { sdCache = it }
 
+    private var splashReady = false
+
     override fun onCreate(b: Bundle?) {
+        val bootAt = SystemClock.uptimeMillis()
+        val splash = installSplashScreen()
+        splash.setKeepOnScreenCondition { val t = SystemClock.uptimeMillis() - bootAt; t < Opening.MAX_MS && !(splashReady && t >= Opening.MIN_MS) }
+        splash.setOnExitAnimationListener { p ->
+            val parts = mutableListOf<View>(topRow)
+            for (i in 0 until minOf(list.childCount, 14)) parts += list.getChildAt(i)
+            Opening.play(p, parts)
+        }
         super.onCreate(b)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         // HyperOS / MIUI / ColorOS paint their own white scrim under the gesture bar unless the app opts out explicitly
@@ -181,7 +215,7 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onResume() { super.onResume(); sdCache = null; if (!hasAccess()) askAccess() else if (cwd != "") load(cwd) else loadHome() }
+    override fun onResume() { super.onResume(); sdCache = null; if (!hasAccess()) { splashReady = true; askAccess() } else if (cwd != "") load(cwd) else loadHome() }
 
     // ---- permission ----
     private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -478,12 +512,15 @@ class MainActivity : AppCompatActivity() {
     /** Category counts and the Recents strip come from MediaStore off the main thread; the home page fills in when they land. */
     private var homeAt = 0L
     private fun loadHome(force: Boolean = false) {
-        if (!force && catCounts.isNotEmpty() && SystemClock.uptimeMillis() - homeAt < 10_000) return      // resume from a dialog / viewer: no MediaStore sweep
+        if (!force && catCounts.isNotEmpty() && SystemClock.uptimeMillis() - homeAt < 10_000) { splashReady = true; return }      // resume from a dialog / viewer: no MediaStore sweep
         if (homeBusy) return                         // onCreate + onResume + load("") used to queue three identical MediaStore sweeps
         homeBusy = true
         ex.execute {
             val c = try { Cat.defs.associate { it.id to Cat.count(this, it.id) } } catch (_: Throwable) { emptyMap() }
-            ui.post { homeBusy = false; homeAt = SystemClock.uptimeMillis(); if (cwd == "" && c != catCounts) { catCounts = c; buildRows() } }
+            ui.post {
+                homeBusy = false; homeAt = SystemClock.uptimeMillis(); if (cwd == "" && c != catCounts) { catCounts = c; buildRows() }
+                list.post { splashReady = true }          // rows are laid out by then: the splash can let go
+            }
         }
     }
 
@@ -846,13 +883,19 @@ class MainActivity : AppCompatActivity() {
     // ---- archives (ZArchiver-style) ----
     private fun archiveMenu(e: Entry) {
         val here = hereDir(e.path); val base = Archive.baseName(e.name)
+        val lead = FileIcon(this).apply { file(e, night) }
         choose(e.name, listOf(
-            "Open archive" to { browseArchive(e) },
-            "Extract here" to { extractFlow(e, File(here), null) },
-            "Extract to \"$base\"" to { extractFlow(e, File(Fs.uniq(here, base)), null) },
-            "Extract to…" to { askPath("Extract to", File(here, base).path) { p -> extractFlow(e, File(p), null) } },
-            "Test archive" to { extractFlow(e, File(cacheDir, "test"), null, test = true) },
-            "Open with…" to { view(e) }))
+            listOf(SheetRow("Open archive", R.drawable.ic_archive) { browseArchive(e) }),
+            listOf(
+                SheetRow("Extract here", R.drawable.ic_extract) { extractFlow(e, File(here), null) },
+                SheetRow("Extract to \"$base\"", R.drawable.ic_add) { extractFlow(e, File(Fs.uniq(here, base)), null) },
+                SheetRow("Extract to…", R.drawable.ic_move) { askPath("Extract to", File(here, base).path) { p -> extractFlow(e, File(p), null) } },
+            ),
+            listOf(
+                SheetRow("Test archive", R.drawable.ic_check) { extractFlow(e, File(cacheDir, "test"), null, test = true) },
+                SheetRow("Open with…", R.drawable.ic_share) { view(e) },
+            ),
+        ), "${size(e.size)}  ·  ${fmtDate(e.mtime, false)}", lead)
     }
 
     /** Extract (all or [only] some entries) or test, with live percent in the capsule, and a password prompt when needed. */
@@ -908,14 +951,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun askPassword(title: String, wrong: Boolean, ok: (String) -> Unit) {
-        val et = EditText(this).apply { hint = "Password"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val et = field(EditText(this).apply { hint = "Password"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD })
         val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
         MaterialAlertDialogBuilder(this).setTitle(if (wrong) "Wrong password" else "Password required").setMessage(title).setView(box)
             .setPositiveButton("OK") { _, _ -> ok(et.text.toString()) }.setNegativeButton("Cancel", null).show()
     }
 
     private fun askPath(t: String, init: String, ok: (String) -> Unit) {
-        val et = EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) }
+        val et = field(EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) })
         val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
         MaterialAlertDialogBuilder(this).setTitle(t).setView(box).setPositiveButton("OK") { _, _ ->
             val s = et.text.toString().trim(); if (s.startsWith("/")) ok(s) else toast("Enter a full path")
@@ -927,30 +970,23 @@ class MainActivity : AppCompatActivity() {
         val dir = hereDir(items[0]); val base = File(items[0]).nameWithoutExtension
         val fmts = Format.values()
         val levels = listOf("Store" to 0, "Fast" to 1, "Normal" to 5, "Maximum" to 7, "Ultra" to 9)
-        fun spinner(names: List<String>, sel0: Int) = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, names); setSelection(sel0)
-        }
-        fun label(t: String) = TextView(this).apply { text = t; textSize = 12.5f; setTextColor(onSurfaceVar); setPadding(4.dp, 12.dp, 0, 0) }
-        val name = EditText(this).apply { setText(base); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(base.length) }
-        val fmt = spinner(fmts.map { it.label }, 0)
-        val lvl = spinner(levels.map { it.first }, 2)
-        val pw = EditText(this).apply { hint = "Password (optional)"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        fun label(t: String) = TextView(this).apply { text = t; textSize = 12.5f; typeface = medium; setTextColor(onSurfaceVar); setPadding(4.dp, 16.dp, 0, 0) }
+        val name = field(EditText(this).apply { setText(base); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(base.length) })
+        val pw = field(EditText(this).apply { hint = "Password (optional)"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD })
         val pwLabel = label("Encryption: AES-256, zip only")
-        fmt.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
-                val on = fmts[i].password; pw.visibility = if (on) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
+        var fi = 0; var li = 2
+        val fmt = chips(fmts.map { it.label }, 0) { fi = it; val on = fmts[it].password; pw.visibility = if (on) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility }
+        val lvl = chips(levels.map { it.first }, 2) { li = it }
+        pw.visibility = if (fmts[0].password) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(24.dp, 8.dp, 24.dp, 0)
-            addView(name); addView(label("Format")); addView(fmt); addView(label("Compression")); addView(lvl); addView(pwLabel); addView(pw)
+            addView(name); addView(label("Format")); addView(fmt); addView(label("Compression")); addView(lvl); addView(pwLabel); addView(pw, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
         }
         MaterialAlertDialogBuilder(this).setTitle("Compress ${items.size} item${if (items.size == 1) "" else "s"}").setView(box)
             .setPositiveButton("Compress") { _, _ ->
                 val n = name.text.toString().trim()
                 if (n.isEmpty() || n.contains('/')) { toast("Invalid name"); return@setPositiveButton }
-                val f = fmts[fmt.selectedItemPosition]; val level = levels[lvl.selectedItemPosition].second
+                val f = fmts[fi]; val level = levels[li].second
                 val pass = if (f.password) pw.text.toString().ifEmpty { null } else null
                 val out = File(Fs.uniq(dir, n + f.ext))
                 if (selectMode) endSelect()
@@ -966,43 +1002,53 @@ class MainActivity : AppCompatActivity() {
     private fun confirmDelete(items: List<String> = sel.toList()) {
         MaterialAlertDialogBuilder(this).setTitle(if (items.size == 1) "Delete ${File(items[0]).name}?" else "Delete ${items.size} items?").setMessage("This can't be undone.")
             .setPositiveButton("Delete") { _, _ -> selectMode = false; sel.clear(); busy("Deleting…") { items.forEach { Fs.delete(it) } } }.setNegativeButton("Cancel", null).show()
+            .getButton(AlertDialog.BUTTON_POSITIVE)?.apply { backgroundTintList = android.content.res.ColorStateList.valueOf(errorC); setTextColor(Color.WHITE) }
     }
 
     private fun moreMenu() {
         val one = sel.singleOrNull()?.let { p -> all.firstOrNull { it.path == p } }
-        val m = mutableListOf<Pair<String, () -> Unit>>()
-        m += "Compress…" to { compressDialog() }
-        m += "Select all" to { sel.addAll(rows.mapNotNull { it.e?.path }); refresh() }
+        val g1 = mutableListOf(
+            SheetRow("Compress…", R.drawable.ic_compress) { compressDialog() },
+            SheetRow("Select all", R.drawable.ic_check) { sel.addAll(rows.mapNotNull { it.e?.path }); refresh() },
+        )
+        val g2 = mutableListOf<SheetRow>()
         if (one != null) {
-            m += "Rename" to { ask("Rename", one.name) { n -> endSelect(); busy("Renaming…") { Fs.rename(one.path, n) } } }
-            m += "Properties" to { props(one) }
-            if (!one.dir) m += "Share" to { share(one) }
-            if (Fs.root) m += "Permissions (chmod)" to { ask("Octal mode, e.g. 644", "644") { n -> endSelect(); busy("Applying…") { Fs.chmod(one.path, n) } } }
+            g2 += SheetRow("Rename", R.drawable.ic_edit) { ask("Rename", one.name) { n -> endSelect(); busy("Renaming…") { Fs.rename(one.path, n) } } }
+            g2 += SheetRow("Properties", R.drawable.ic_info) { props(one) }
+            if (!one.dir) g2 += SheetRow("Share", R.drawable.ic_share) { share(one) }
+            if (Fs.root) g2 += SheetRow("Permissions (chmod)", R.drawable.ic_pin) { ask("Octal mode, e.g. 644", "644") { n -> endSelect(); busy("Applying…") { Fs.chmod(one.path, n) } } }
         }
+        val g3 = mutableListOf<SheetRow>()
         val arcs = sel.mapNotNull { p -> all.firstOrNull { it.path == p } }.filter { Archive.isArchive(it.name) }
         if (arcs.isNotEmpty() && arcs.size == sel.size) {
-            m += "Extract here" to { endSelect(); arcs.forEach { extractFlow(it, File(hereDir(it.path)), null) } }
-            m += "Extract to folders" to { endSelect(); arcs.forEach { extractFlow(it, File(Fs.uniq(hereDir(it.path), Archive.baseName(it.name))), null) } }
+            g3 += SheetRow("Extract here", R.drawable.ic_extract) { endSelect(); arcs.forEach { extractFlow(it, File(hereDir(it.path)), null) } }
+            g3 += SheetRow("Extract to folders", R.drawable.ic_add) { endSelect(); arcs.forEach { extractFlow(it, File(Fs.uniq(hereDir(it.path), Archive.baseName(it.name))), null) } }
             if (one != null) {
-                m += "Open archive" to { endSelect(); browseArchive(one) }
-                m += "Test archive" to { endSelect(); extractFlow(one, File(cacheDir, "test"), null, test = true) }
+                g3 += SheetRow("Open archive", R.drawable.ic_archive) { endSelect(); browseArchive(one) }
+                g3 += SheetRow("Test archive", R.drawable.ic_check) { endSelect(); extractFlow(one, File(cacheDir, "test"), null, test = true) }
             }
         }
-        choose("Actions", m)
+        choose("Actions", listOf(g1, g2, g3), if (sel.size > 1) "${sel.size} selected" else one?.name)
     }
 
     private fun props(e: Entry) = async({ if (e.dir) Fs.size(e.path) else e.size }) { sz ->
         val f = File(e.path)
-        MaterialAlertDialogBuilder(this).setTitle(e.name).setMessage(
-            "Path: ${e.path}\nSize: ${size(sz)} ($sz bytes)\nModified: ${DateFormat.getDateTimeInstance().format(Date(e.mtime))}\n" +
-                (if (e.perm.isNotEmpty()) "Permissions: ${e.perm}" else "Access: ${if (f.canRead()) "read " else ""}${if (f.canWrite()) "write" else ""}")
-        ).setPositiveButton("OK", null).show()
+        val lead = FileIcon(this).apply { if (e.dir) folder(folderColor(e.path), folderGlyph(e.path)) else file(e, night) }
+        val access = if (e.perm.isNotEmpty()) e.perm else "${if (f.canRead()) "read " else ""}${if (f.canWrite()) "write" else ""}".trim()
+        choose(e.name, listOf(
+            listOf(SheetRow(e.path, R.drawable.ic_home, sub = "Path")),
+            listOf(
+                SheetRow("${size(sz)}  ($sz bytes)", R.drawable.ic_info, sub = "Size"),
+                SheetRow(DateFormat.getDateTimeInstance().format(Date(e.mtime)), R.drawable.ic_clock, sub = "Modified"),
+                SheetRow(access.ifEmpty { "—" }, R.drawable.ic_pin, sub = if (e.perm.isNotEmpty()) "Permissions" else "Access"),
+            ),
+        ), if (e.dir) "Folder" else "File", lead)
     }
 
-    private fun newMenu() = choose("New", listOf(
-        "Folder" to { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } },
-        "File" to { ask("File name", "") { n -> busy("Creating…") { Fs.touch(File(cwd, n).path) } } },
-    ))
+    private fun newMenu() = choose("New", listOf(listOf(
+        SheetRow("Folder", R.drawable.ic_add) { ask("Folder name", "") { n -> busy("Creating…") { Fs.mkdir(File(cwd, n).path) } } },
+        SheetRow("File", R.drawable.ic_doc) { ask("File name", "") { n -> busy("Creating…") { Fs.touch(File(cwd, n).path) } } },
+    )))
 
     /** Menus of the top buttons grow out of the button itself (container morph) and fold back into it. */
     private fun topMenu(anchor: View, icon: Int, m: List<MenuEntry>) =
@@ -1023,7 +1069,13 @@ class MainActivity : AppCompatActivity() {
 
     /** From the top "…" menu it folds out of that button again; from the Sort row on Browse it stays the bottom sheet. */
     private fun sortMenu(fromTop: Boolean = false) {
-        if (!fromTop) { choose("Sort by", listOf("Name" to { setSort("name") }, "Size" to { setSort("size") }, "Date" to { setSort("date") })); return }
+        if (!fromTop) {
+            choose("Sort by", listOf(listOf(
+                SheetRow("Name", R.drawable.ic_sort, check = sort == "name") { setSort("name") },
+                SheetRow("Size", R.drawable.ic_info, check = sort == "size") { setSort("size") },
+                SheetRow("Date", R.drawable.ic_clock, check = sort == "date") { setSort("date") },
+            ))); return
+        }
         topMenu(moreBtn, R.drawable.ic_more, listOf(
             MenuEntry("Name", if (sort == "name") R.drawable.ic_check else 0) { setSort("name") },
             MenuEntry("Size", if (sort == "size") R.drawable.ic_check else 0) { setSort("size") },
@@ -1047,26 +1099,11 @@ class MainActivity : AppCompatActivity() {
     // ---- helpers ----
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-    /** iOS-style action sheet. */
-    private fun choose(t: String, items: List<Pair<String, () -> Unit>>) {
-        val d = BottomSheetDialog(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(0, 14.dp, 0, 20.dp)
-            background = round(surface, 34)
-        }
-        box.addView(TextView(this).apply { text = t; textSize = 13.5f; typeface = medium; setTextColor(onSurfaceVar); setPadding(24.dp, 0, 24.dp, 8.dp); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
-        items.forEach { (n, a) ->
-            box.addView(TextView(this).apply {
-                text = n; textSize = 17f; typeface = medium; gravity = Gravity.CENTER_VERTICAL; setPadding(24.dp, 0, 24.dp, 0)
-                setTextColor(onSurface); setOnClickListener { d.dismiss(); a() }
-            }, LinearLayout.LayoutParams(-1, 54.dp))
-        }
-        d.setContentView(FrameLayout(this).apply { setPadding(12.dp, 0, 12.dp, 16.dp); addView(box) }); d.show()
-        d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
-    }
+    /** The one action sheet: header (title, meta, optional file icon) + groups of rows. */
+    private fun choose(t: String, groups: List<List<SheetRow>>, sub: String? = null, lead: View? = null) = sheet.show(t, sub, lead, groups)
 
     private fun ask(t: String, init: String, ok: (String) -> Unit) {
-        val et = EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) }
+        val et = field(EditText(this).apply { setText(init); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(init.length) })
         val box = FrameLayout(this).apply { setPadding(24.dp, 8.dp, 24.dp, 0); addView(et) }
         MaterialAlertDialogBuilder(this).setTitle(t).setView(box).setPositiveButton("OK") { _, _ ->
             val s = et.text.toString().trim(); if (s.isNotEmpty() && !s.contains('/')) ok(s) else toast("Invalid name")
@@ -1116,12 +1153,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun folderStyle(e: Entry) {
-        val d = BottomSheetDialog(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(20.dp, 18.dp, 20.dp, 26.dp)
-            val r = 28.dp.toFloat()
-            background = GradientDrawable().apply { setColor(surface); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
-        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18.dp, 10.dp, 18.dp, 20.dp) }
         fun cell(content: View, on: Boolean, w: Int = -2, h: Int = -2, tap: () -> Unit) = FrameLayout(this).apply {
             background = GradientDrawable().apply { cornerRadius = 14.dp.toFloat(); setColor(if (on) selectedBg else Color.TRANSPARENT) }
             addView(content, FrameLayout.LayoutParams(w, h, Gravity.CENTER)); setOnClickListener { tap() }; Feel.squish(this, 1.08f, 0.92f)
@@ -1151,10 +1183,7 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(-1, 48.dp).apply { topMargin = 6.dp })
         }
         render()
-        d.setContentView(box)
-        d.setOnDismissListener { buildRows() }
-        d.show()
-        d.findViewById<View>(MR.id.design_bottom_sheet)?.setBackgroundColor(Color.TRANSPARENT)
+        sheet.custom(box) { buildRows() }
     }
 
     /**

@@ -1,0 +1,46 @@
+<resources>
+    <!-- Alert dialogs: same 34dp floating card, pill buttons and tonal inputs as the bottom sheets. -->
+    <style name="GlimCorner">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">34dp</item>
+    </style>
+
+    <style name="GlimDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="shapeAppearanceCornerExtraLarge">@style/GlimCorner</item>
+        <item name="buttonBarPositiveButtonStyle">@style/GlimBtnPrimary</item>
+        <item name="buttonBarNegativeButtonStyle">@style/GlimBtnTonal</item>
+        <item name="buttonBarNeutralButtonStyle">@style/GlimBtnTonal</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/GlimDialogTitle</item>
+        <item name="android:windowAnimationStyle">@style/GlimDialogAnim</item>
+        <item name="android:backgroundDimAmount">0.22</item>
+    </style>
+
+    <style name="GlimDialogAnim" parent="">
+        <item name="android:windowEnterAnimation">@anim/dlg_in</item>
+        <item name="android:windowExitAnimation">@anim/dlg_out</item>
+    </style>
+
+    <style name="GlimDialogTitle" parent="MaterialAlertDialog.Material3.Title.Text">
+        <item name="android:textSize">21sp</item>
+        <item name="android:fontFamily">@font/gsr_bold</item>
+    </style>
+
+    <style name="GlimBtnPrimary" parent="Widget.Material3.Button">
+        <item name="cornerRadius">22dp</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:fontFamily">@font/gsr_medium</item>
+    </style>
+
+    <style name="GlimBtnTonal" parent="Widget.Material3.Button.TonalButton">
+        <item name="cornerRadius">22dp</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:fontFamily">@font/gsr_medium</item>
+    </style>
+
+    <!-- Opening: system draws the icon-grow, then this splash (page colour + big logo) until the home is ready. -->
+    <style name="Theme.Glimfiles.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/g_splash_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash</item>
+        <item name="postSplashScreenTheme">@style/Theme.Glimfiles</item>
+    </style>
+</resources>

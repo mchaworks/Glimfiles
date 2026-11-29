@@ -22,6 +22,7 @@ android {
 dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.core:core-splashscreen:1.0.1")        // opening: system icon-grow + our logo blur-out
     implementation("org.apache.commons:commons-compress:1.26.2")   // zip, tar, gz, bz2, xz, 7z
     implementation("org.tukaani:xz:1.9")
     implementation("net.lingala.zip4j:zip4j:2.11.5")                // encrypted zip (AES), fast zip listing

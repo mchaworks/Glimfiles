@@ -12,5 +12,7 @@
         <item name="colorOnSurface">@color/g_on_surface</item>
         <item name="colorOnSurfaceVariant">@color/g_on_surface_var</item>
         <item name="colorError">@color/g_error</item>
+        <item name="colorOnPrimary">@color/g_on_primary</item>
+        <item name="materialAlertDialogTheme">@style/GlimDialog</item>
     </style>
 </resources>
