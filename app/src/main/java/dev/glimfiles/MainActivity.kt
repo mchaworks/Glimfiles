@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var moreBtn: View
     private lateinit var rootView: FrameLayout
     private var morphMenu: MorphMenu? = null
+    private var rowMenu: GlassMenu? = null
     private lateinit var selectBtn: TextView
     private val adapter = Adapter()
     private val motion = Swapper(this)
@@ -214,6 +215,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 when {
                     morphMenu?.isOpen == true -> morphMenu?.dismiss()
+                    rowMenu?.isOpen == true -> rowMenu?.dismiss()
                     selectMode -> endSelect()
                     search.visibility == View.VISIBLE -> hideSearch()
                     cwd == "" -> finish()
@@ -1466,6 +1468,9 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Properties", R.drawable.ic_info) { props(e) }
         m += MenuEntry("Delete", R.drawable.ic_delete, true) { confirmDelete(listOf(e.path)) }
         val unfocus = focusOn(row)
-        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, if (night) 0xC8 else 0xF4), if (night) 0x1AFFFFFF else hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
+        val host = rootView.parent as? FrameLayout
+        val rect = row?.let { v -> val a = IntArray(2); v.getLocationOnScreen(a); android.graphics.Rect(a[0], a[1], a[0] + v.width, a[1] + v.height) }
+        GlassMenu(this, m, glassFill(), if (night) 0x1AFFFFFF else hair, onSurface, errorC, (onSurface and 0x00FFFFFF) or (0x26 shl 24), medium, host, { stage })
+            .also { rowMenu = it }.show(list, lastX.toInt(), lastY.toInt(), unfocus, rect)
     }
 }
