@@ -1106,8 +1106,10 @@ class MainActivity : AppCompatActivity() {
         val unit = TextView(context).apply { textSize = 16f; typeface = medium; setTextColor(onSurfaceVar); setPadding(6.dp, 0, 0, 0) }
         val used = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
         val total = TextView(context).apply { textSize = 12.5f; setTextColor(onSurfaceVar) }
-        val usageFill = if (night) 0xFFF2F2F4.toInt() else 0xFF3A3A3C.toInt()      // dark grey in light mode, white in dark mode
-        val usage = UsageBar(context, usageFill, usageFill, (onSurface and 0x00FFFFFF) or (0x14 shl 24))
+        // accent gradient on a clearly darker track: a small used share (8%) used to be a grey nub on grey and was hard to read
+        val usageFrom = primary
+        val usageTo = ColorUtils.blendARGB(primary, 0xFFFFFFFF.toInt(), if (night) 0.18f else 0.30f)
+        val usage = UsageBar(context, usageFrom, usageTo, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         var key = ""
         init {
             orientation = VERTICAL
@@ -1116,7 +1118,7 @@ class MainActivity : AppCompatActivity() {
             background = round(surface, 28)
             addView(ttl)
             addView(LinearLayout(context).apply { gravity = Gravity.BOTTOM; addView(num); addView(unit, LayoutParams(-2, -2).apply { bottomMargin = 7.dp }) }, LayoutParams(-2, -2).apply { topMargin = 2.dp })
-            addView(usage, LayoutParams(-1, 10.dp).apply { topMargin = 14.dp })
+            addView(usage, LayoutParams(-1, 12.dp).apply { topMargin = 14.dp })
             addView(LinearLayout(context).apply { addView(used, LayoutParams(0, -2, 1f)); addView(total) }, LayoutParams(-1, -2).apply { topMargin = 8.dp })
             Feel.press(this, 0.985f)
         }
@@ -1126,6 +1128,7 @@ class MainActivity : AppCompatActivity() {
             num.text = if (i > 0) fr.substring(0, i) else fr; unit.text = (if (i > 0) fr.substring(i + 1) else "") + " free"
             used.text = "${size(s.used)} used"; total.text = size(s.total)
             val f = if (s.total > 0) s.used.toFloat() / s.total else 0f
+            usage.warn = f > 0.9f                                   // nearly full: the bar turns red
             val k = "${s.path}:${s.used}"
             if (key != k) {
                 val first = key.isEmpty(); key = k

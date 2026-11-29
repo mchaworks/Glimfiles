@@ -68,13 +68,18 @@ object Cat {
 class UsageBar(ctx: Context, private val from: Int, private val to: Int, private val track: Int) : View(ctx) {
     var frac = 0f
         set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+    /** Nearly full: fill goes red so it cannot be missed. */
+    var warn = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = android.graphics.RectF()
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         p.shader = null; p.color = track; r.set(0f, 0f, w, h); c.drawRoundRect(r, h / 2, h / 2, p)
-        val fw = maxOf(h, w * frac)
-        p.shader = android.graphics.LinearGradient(0f, 0f, fw, 0f, from, to, Shader.TileMode.CLAMP)
+        val fw = maxOf(h * 1.6f, w * frac)                       // never a dot: even a tiny share reads as a bar
+        val a = if (warn) 0xFFE5484D.toInt() else from
+        val b = if (warn) 0xFFFF7A6B.toInt() else to
+        p.shader = android.graphics.LinearGradient(0f, 0f, fw, 0f, a, b, Shader.TileMode.CLAMP)
         r.set(0f, 0f, fw, h); c.drawRoundRect(r, h / 2, h / 2, p)
         p.shader = null
     }
