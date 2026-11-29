@@ -21,6 +21,7 @@ import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import kotlin.math.abs
+import kotlin.math.exp
 import android.view.View
 import com.example.liquidglass.LiquidGlassView
 
@@ -69,6 +70,8 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
     private val longRun = Runnable { beginDrag() }
 
     /** [pill] is the grey active-tab bubble that already lives in this bar; the drag moves that same view, so there is only ever one. */
+    var onDragStart: (() -> Unit)? = null
+    private var lastFrame = 0L
     fun enableSlide(row: ViewGroup, pill: View) { slideRow = row; bubble = pill }
 
     private fun superDispatch(e: MotionEvent) = super.dispatchTouchEvent(e)
@@ -94,10 +97,12 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
         override fun run() {
             val p = bubble ?: return
             if (!dragging) return
+            val now = SystemClock.uptimeMillis(); val dt = ((now - lastFrame) / 1000f).coerceIn(0f, .05f); lastFrame = now
+            val a = 1f - exp(-dt * 11f)                       // frame-rate independent easing: soft, never a jump
             val d = (tgt - p.width / 2f) - p.translationX
-            p.translationX += d * 0.26f
-            val k = (abs(d) / (p.width * 2.2f)).coerceAtMost(.16f)
-            p.scaleX = 1.1f + k; p.scaleY = 1.1f - k * .25f
+            p.translationX += d * a
+            val k = (abs(d) / (p.width * 2.4f)).coerceAtMost(.16f)
+            p.scaleX += ((1.1f + k) - p.scaleX) * a; p.scaleY += ((1.1f - k * .25f) - p.scaleY) * a
             postOnAnimation(this)
         }
     }
@@ -135,6 +140,8 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
         cur = b
         b.animate().cancel()
         b.animate().scaleX(1.14f).scaleY(1.14f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        onDragStart?.invoke()
+        lastFrame = SystemClock.uptimeMillis()
         postOnAnimation(follow)
     }
 
@@ -158,7 +165,7 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
             val tx = row.left + t.left + t.width / 2f - p.width / 2f
             p.animate().cancel()
             p.animate().translationX(tx).scaleX(1f).scaleY(1f).alpha(if (wasHidden) 0f else 1f)
-                .setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
+                        .setDuration((Feel.bubble.settleMs * 1.1f).toLong()).setInterpolator(Feel.bubble).start()
         }
         t?.let { it.animate().scaleX(1f).scaleY(1f).setDuration(Feel.spring.settleMs).setInterpolator(Feel.spring).start(); if (up) it.performClick() }
     }

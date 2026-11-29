@@ -144,25 +144,26 @@ class StateIcon(ctx: Context, private val accent: Int) : View(ctx) {
 }
 
 /**
- * Floating liquid-glass capsule for running work: label + percent, a Material 3 Expressive wavy bar, and a state icon
- * that becomes a check when the job ends. The capsule pops in on a spring, bounces on completion and slides away.
+ * Progress capsule that floats above the dock: state icon + label + percent over a Material 3 Expressive wavy bar.
+ * It is a plain solid card (no glass layer, so nothing can render see-through or ghosted), and every show / finish / hide
+ * is guarded by a generation counter so a cancelled animation can never leave it half faded or stuck on screen.
  */
-class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, face: Typeface) : FrameLayout(ctx) {
-    private val glass = GlassBar(ctx, src, tint).apply { cornerRadius = 30.dp.toFloat() }
+class Island(ctx: Context, @Suppress("UNUSED_PARAMETER") src: () -> View?, tint: Int, ink: Int, accent: Int, face: Typeface) : FrameLayout(ctx) {
     private val icon = StateIcon(ctx, accent)
     private val label = TextView(ctx).apply { textSize = 15f; typeface = face; setTextColor(ink); maxLines = 1 }
     private val pct = TextView(ctx).apply { textSize = 14f; typeface = face; setTextColor(ink); alpha = 0f; fontFeatureSettings = "tnum" }
     private val bar = WavyProgress(ctx, accent)
     private var shown = false
-    private val hideRun = Runnable {
-        shown = false; animate().cancel()
-        animate().translationY(60.dp.toFloat()).scaleX(.9f).scaleY(.9f).alpha(0f).setDuration(220).setInterpolator(Feel.outEase)
-            .withEndAction { if (!shown) visibility = View.GONE }.start()
-    }
+    private var gen = 0
+    private val hideRun = Runnable { hideNow() }
 
     init {
-        addView(glass, LayoutParams(-1, -1))
-        if (isNight(ctx)) addView(GlowRing(ctx).apply { radius = 30.dp.toFloat() }, LayoutParams(-1, -1))
+        val night = isNight(ctx)
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor((tint and 0x00FFFFFF) or (0xFF shl 24)); cornerRadius = 28.dp.toFloat()
+            setStroke(1.dp, if (night) 0x26FFFFFF else 0x14000000)
+        }
+        elevation = 12.dp.toFloat()
         val row = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(icon, LinearLayout.LayoutParams(24.dp, 24.dp).apply { marginEnd = 12.dp })
@@ -170,12 +171,12 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
             addView(pct, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12.dp })
         }
         val col = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(20.dp, 15.dp, 20.dp, 17.dp); minimumWidth = 292.dp
+            orientation = LinearLayout.VERTICAL; setPadding(20.dp, 14.dp, 20.dp, 14.dp); minimumWidth = 280.dp
             addView(row, LinearLayout.LayoutParams(-1, -2))
-            addView(bar, LinearLayout.LayoutParams(-1, 14.dp).apply { topMargin = 11.dp })
+            addView(bar, LinearLayout.LayoutParams(-1, 14.dp).apply { topMargin = 10.dp })
         }
         addView(col, LayoutParams(-2, -2))
-        visibility = View.GONE
+        visibility = View.GONE; alpha = 0f
     }
 
     /** [determinate] = percent will follow through [progress]; otherwise the bar plays its indeterminate loop. */
@@ -183,10 +184,10 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
         removeCallbacks(hideRun)
         label.text = msg; pct.animate().cancel(); pct.alpha = 0f; pct.text = ""
         icon.reset(); bar.reset(determinate)
-        glass.pulse(1500)
         if (shown) return
-        shown = true; animate().cancel()
-        visibility = View.VISIBLE; translationY = 60.dp.toFloat(); scaleX = .72f; scaleY = .72f; alpha = 0f
+        shown = true; gen++
+        animate().cancel()
+        if (visibility != View.VISIBLE) { visibility = View.VISIBLE; alpha = 0f; translationY = 22.dp.toFloat(); scaleX = .88f; scaleY = .88f }
         animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
     }
 
@@ -194,21 +195,30 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
         if (!shown) return
         pct.text = "$p%"; if (pct.alpha < 1f) pct.animate().alpha(1f).setDuration(160).start()
         bar.setProgress(p / 100f)
-        glass.pulse(900)
     }
 
     fun update(msg: String) { label.text = msg }
 
     fun finish(msg: String) {
+        if (!shown) return
         label.text = msg
         pct.animate().alpha(0f).setDuration(140).start()
-        bar.finish(); icon.done(); glass.pulse(1600)
-        removeCallbacks(hideRun); postDelayed(hideRun, 1200)
+        bar.finish(); icon.done()
+        removeCallbacks(hideRun); postDelayed(hideRun, 1400)
+        val g = ++gen
         animate().cancel()
-        animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).setInterpolator(Feel.outEase).withEndAction {
-            animate().scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
+        animate().scaleX(1.05f).scaleY(1.05f).alpha(1f).translationY(0f).setDuration(110).setInterpolator(Feel.outEase).withEndAction {
+            if (g == gen && shown) animate().scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
         }.start()
     }
 
-    fun hideNow() { removeCallbacks(hideRun); hideRun.run() }
+    fun hideNow() {
+        removeCallbacks(hideRun)
+        if (!shown && visibility != View.VISIBLE) return
+        shown = false
+        val g = ++gen
+        animate().cancel()
+        animate().translationY(14.dp.toFloat()).scaleX(.94f).scaleY(.94f).alpha(0f).setDuration(200).setInterpolator(Feel.outEase)
+            .withEndAction { if (g == gen) { visibility = View.GONE; alpha = 0f } }.start()
+    }
 }

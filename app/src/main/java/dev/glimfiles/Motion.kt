@@ -49,6 +49,7 @@ object Feel {
     val spring = SpringInterpolator(0.80f, 17f)     // release of a pressed control: a soft landing, no snap
     val pop = SpringInterpolator(0.88f, 15f)        // something changing state / appearing: slow arrival, barely any overshoot
     val flow = SpringInterpolator(0.92f, 14f)
+    val bubble = SpringInterpolator(0.80f, 11f)     // the dock bubble: a long, soft glide with a hint of overshoot
     val outEase = PathInterpolator(0.2f, 0f, 0f, 1f)
     val inEase = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
     // user tweaks (Settings page): master switch, speed multiplier, page-transition style, blur behind sheets

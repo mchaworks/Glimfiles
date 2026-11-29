@@ -402,6 +402,7 @@ class MainActivity : AppCompatActivity() {
         }
         bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
         bar.enableSlide(barRow, pill)
+        bar.onDragStart = { pillAnim?.cancel() }
         bar.addView(GlowRing(this), FrameLayout.LayoutParams(-1, -1))
         bar.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(-1, 64.dp, Gravity.BOTTOM).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
@@ -415,7 +416,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(plus, FrameLayout.LayoutParams(64.dp, 64.dp, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24.dp, 14.dp) })
         glass += bar; glass += plus
 
-        island = Island(this, { stage }, glassFill(), onSurface, primary, medium)
+        // near-opaque glass: list rows must never show through the progress capsule
+        island = Island(this, { stage }, ColorUtils.setAlphaComponent(glassFill(), if (night) 0xF0 else 0xFA), onSurface, primary, medium)
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 100.dp })
         setContentView(root)
         ensureFullBleed()
@@ -430,7 +432,7 @@ class MainActivity : AppCompatActivity() {
             (topBlur.layoutParams as FrameLayout.LayoutParams).height = s.top + 96.dp; topBlur.requestLayout()
             (bar.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; bar.requestLayout()
             (plus.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp; plus.requestLayout()
-            (island.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp + 64.dp + 10.dp; island.requestLayout()   // floats just above the dock
+            (island.layoutParams as FrameLayout.LayoutParams).bottomMargin = s.bottom + 12.dp + 64.dp + 14.dp; island.requestLayout()   // floats just above the dock
             ins
         }
     }
@@ -491,8 +493,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The active-tab capsule: slides (and stretches a little) to the selected button. */
+    private var pillAnim: android.animation.ValueAnimator? = null
+
     private fun placePill(idx: Int) {
-        if (idx < 0) { if (pillIdx >= 0) { pillIdx = -1; pill.animate().cancel(); pill.animate().alpha(0f).setDuration(140).start() }; return }
+        if (idx < 0) { pillAnim?.cancel(); if (pillIdx >= 0) { pillIdx = -1; pill.animate().cancel(); pill.animate().alpha(0f).setDuration(140).start() }; return }
         val first = pillIdx < 0; val same = pillIdx == idx
         pillIdx = idx
         barRow.post {
@@ -502,14 +506,29 @@ class MainActivity : AppCompatActivity() {
             val w = c.width - 4.dp; val h = bar.height - 12.dp
             if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.topMargin = 6.dp; pill.layoutParams = lp }
             val tx = (barRow.left + c.left + 2.dp).toFloat()
-            pill.animate().cancel()
+            pillAnim?.cancel(); pill.animate().cancel()
             if (first || !Feel.animationsOn(this)) {
                 pill.translationX = tx; pill.scaleX = .8f; pill.scaleY = .8f
                 pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
             } else if (same) { pill.translationX = tx; pill.alpha = 1f; pill.scaleX = 1f; pill.scaleY = 1f
             } else {
-                pill.scaleX = 1.16f
-                pill.animate().translationX(tx).scaleX(1f).scaleY(1f).alpha(1f).setDuration(Feel.flow.settleMs).setInterpolator(Feel.flow).start()
+                // one continuous glide: the bubble eases across on a soft spring and stretches in the middle of the trip, then relaxes
+                val from = pill.translationX; val dist = kotlin.math.abs(tx - from)
+                val stretch = (dist / (w * 2.5f)).coerceIn(0f, .2f)
+                pill.alpha = 1f
+                pillAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = (Feel.bubble.settleMs * 1.15f).toLong(); interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener {
+                        val t = it.animatedFraction
+                        pill.translationX = from + (tx - from) * Feel.bubble.getInterpolation(t)
+                        val s = kotlin.math.sin(Math.PI * t.coerceIn(0f, 1f)).toFloat() * stretch
+                        pill.scaleX = 1f + s; pill.scaleY = 1f - s * .35f
+                    }
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(a: android.animation.Animator) { pill.translationX = tx; pill.scaleX = 1f; pill.scaleY = 1f }
+                    })
+                    start()
+                }
             }
         }
     }
