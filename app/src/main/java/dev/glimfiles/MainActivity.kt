@@ -188,6 +188,7 @@ class MainActivity : AppCompatActivity() {
             for (i in 0 until minOf(list.childCount, 14)) parts += list.getChildAt(i)
             Opening.play(p, parts)
         }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(b)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         // HyperOS / MIUI / ColorOS paint their own white scrim under the gesture bar unless the app opts out explicitly
@@ -208,6 +209,7 @@ class MainActivity : AppCompatActivity() {
         Feel.edgeBlur = prefs.getBoolean("edgeBlur", false)
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !night; isAppearanceLightNavigationBars = !night }
         build()
+        clearStaleFx()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
@@ -225,6 +227,17 @@ class MainActivity : AppCompatActivity() {
         ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.delete() } } catch (_: Throwable) {} }
     }
 
+    /** Blur / dim / ghost leftovers must never survive a (re)create: whatever the previous theme left on the window is wiped. */
+    private fun clearStaleFx() {
+        if (Build.VERSION.SDK_INT >= 31) { rootView.setRenderEffect(null); stage.setRenderEffect(null); list.setRenderEffect(null) }
+        (rootView.parent as? ViewGroup)?.overlay?.clear()
+        stage.overlay.clear()
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pageBg))
+        window.statusBarColor = Color.TRANSPARENT; window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) { window.isNavigationBarContrastEnforced = false; window.isStatusBarContrastEnforced = false }
+        ViewCompat.requestApplyInsets(rootView)
+    }
+
     override fun onDestroy() { ui.removeCallbacks(searchRun); thumbEx.shutdownNow(); super.onDestroy() }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
@@ -232,7 +245,7 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    override fun onResume() { super.onResume(); sdCache = null; if (!hasAccess()) { splashReady = true; askAccess() } else if (cwd != "") load(cwd) else loadHome() }
+    override fun onResume() { super.onResume(); if (Build.VERSION.SDK_INT >= 31 && morphMenu?.isOpen != true) rootView.setRenderEffect(null); sdCache = null; if (!hasAccess()) { splashReady = true; askAccess() } else if (cwd != "") load(cwd) else loadHome() }
 
     // ---- permission ----
     private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()

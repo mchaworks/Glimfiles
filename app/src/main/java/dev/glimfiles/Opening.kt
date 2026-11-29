@@ -28,6 +28,11 @@ object Opening {
                 .setStartDelay(150L + i * 32L).setDuration(Feel.pop.settleMs).setInterpolator(Feel.pop).start()
         }
 
+        // safety net: whatever happens to the animators (recreate, cancelled splash), the page ends fully visible and sharp
+        p.view.postDelayed({
+            content.forEach { v -> v.animate().cancel(); v.alpha = 1f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f; if (Build.VERSION.SDK_INT >= 31) v.setRenderEffect(null) }
+        }, 1400)
+
         // logo: blur + swell + fade
         var last = -1f
         ValueAnimator.ofFloat(0f, 1f).apply {
