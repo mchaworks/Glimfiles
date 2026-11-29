@@ -825,7 +825,9 @@ class MainActivity : AppCompatActivity() {
 
     // ---- actions ----
     private fun open(e: Entry) {
-        if (Archive.isArchive(e.name) && !e.name.endsWith(".apk")) archiveMenu(e) else view(e)
+        if (Archive.isArchive(e.name) && !e.name.endsWith(".apk")) archiveMenu(e)
+        else if (Viewer.supports(e.name)) async({ Fs.readable(e.path, cacheDir) }) { f -> Viewer.open(this, f, e.name) }
+        else view(e)
     }
 
     private fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
@@ -1223,6 +1225,7 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Rename", R.drawable.ic_edit) { ask("Rename", e.name) { n -> busy("Renaming…") { Fs.rename(e.path, n) } } }
         m += MenuEntry("Compress…", R.drawable.ic_compress) { compressDialog(listOf(e.path)) }
         if (!e.dir && Archive.isArchive(e.name) && !e.name.endsWith(".apk")) m += MenuEntry("Extract…", R.drawable.ic_extract) { archiveMenu(e) }
+        if (!e.dir && Viewer.supports(e.name)) m += MenuEntry("Open with…", R.drawable.ic_more) { view(e) }
         if (!e.dir) m += MenuEntry("Share", R.drawable.ic_share) { share(e) }
         if (e.dir) {
             m += MenuEntry("Folder style", R.drawable.ic_palette) { folderStyle(e) }
