@@ -104,6 +104,17 @@ object Viewer {
 }
 
 class ViewerActivity : Activity() {
+    /** This is a plain Activity, so AppCompat's night mode doesn't reach it: apply the app's own Light/Dark choice here, or it would follow the system. */
+    override fun attachBaseContext(b: Context) {
+        val mode = b.getSharedPreferences("glimfiles", Context.MODE_PRIVATE).getInt("theme", androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+        if (mode == androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES || mode == androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO) {
+            val cfg = Configuration(b.resources.configuration)
+            val bit = if (mode == androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            cfg.uiMode = (cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or bit
+            super.attachBaseContext(b.createConfigurationContext(cfg))
+        } else super.attachBaseContext(b)
+    }
+
     private lateinit var file: File
     private var name = ""
     private var kind = ""
@@ -440,29 +451,44 @@ class ViewerActivity : Activity() {
     }
 
     // ---------- office ----------
-    private fun showDocx() = bg({ Office.docx(file) }) { text ->
-        plain = text
-        page(card(body(false).apply { this.text = text; setTextIsSelectable(true) }))
+    private fun showDocx() = bg({
+        val t = try { Office.docx(file) } catch (e: IllegalStateException) { if (e.message?.startsWith("No text") == true) null else throw e }
+        val imgs = if (t == null) Office.docxImages(file, 1400) else emptyList()
+        if (t == null && imgs.isEmpty()) throw IllegalStateException("This document has no text or pictures that can be previewed")
+        t to imgs
+    }) { (text, imgs) ->
+        if (text != null) {
+            plain = text
+            page(card(body(false).apply { this.text = text; setTextIsSelectable(true) }))
+        } else {
+            // image-only document (e.g. a PDF converted to Word): show its pictures page by page
+            val rows = imgs.map { bm ->
+                FrameLayout(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 12.dp) }
+                    background = round(Color.WHITE, 16); clipToOutline = true
+                    addView(ImageView(context).apply { setImageBitmap(bm); adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }, FrameLayout.LayoutParams(-1, -2))
+                }
+            }
+            page(*rows.toTypedArray())
+            subTv?.text = meta("  ·  ${imgs.size} picture" + if (imgs.size == 1) "" else "s")
+        }
     }
 
-    private fun showPptx() = bg({ Office.pptx(file) }) { slides ->
+    private fun showPptx() = bg({ Pptx.load(file) }) { deck ->
+        if (deck.slides.isEmpty()) { fail(IllegalStateException("No slides found in this presentation")); return@bg }
         val rows = ArrayList<View>()
-        if (slides.isEmpty()) rows += TextView(this).apply { text = "No text found in this presentation"; setTextColor(dim); gravity = Gravity.CENTER; setPadding(0, 60.dp, 0, 0) }
-        slides.forEachIndexed { i, s ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(16.dp, 16.dp, 18.dp, 16.dp) }
-            row.addView(TextView(this).apply {
-                text = "${i + 1}"; textSize = 15f; typeface = bold; setTextColor(primary); gravity = Gravity.CENTER
-                background = round(ColorUtils.setAlphaComponent(primary, if (night) 0x38 else 0x22), 12)
-            }, LinearLayout.LayoutParams(40.dp, 40.dp).apply { rightMargin = 14.dp })
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(TextView(this).apply { text = s.first; textSize = 16.5f; typeface = medium; setTextColor(ink) })
-            if (s.second.isNotBlank()) col.addView(TextView(this).apply { text = s.second; textSize = 14f; setTextColor(dim); setLineSpacing(2.dp.toFloat(), 1f); setPadding(0, 6.dp, 0, 0) })
-            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-            rows += card(row)
+        deck.slides.forEachIndexed { i, s ->
+            val frame = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 14.dp) } }
+            frame.addView(SlideView(this, s, deck.images), FrameLayout.LayoutParams(-1, -2))
+            frame.addView(TextView(this).apply {
+                text = "${i + 1}"; textSize = 11f; typeface = bold; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                background = round(0x88000000.toInt(), 99); setPadding(9.dp, 2.dp, 9.dp, 2.dp)
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 8.dp, 8.dp) })
+            rows += frame
         }
-        plain = slides.joinToString("\n\n") { it.first + "\n" + it.second }.trim().ifEmpty { null }
+        plain = deck.slides.joinToString("\n\n") { it.text }.trim().ifEmpty { null }
         page(*rows.toTypedArray())
-        subTv?.text = meta("  ·  ${slides.size} slide" + if (slides.size == 1) "" else "s")
+        subTv?.text = meta("  ·  ${deck.slides.size} slide" + if (deck.slides.size == 1) "" else "s")
     }
 
     private fun showXlsx() = bg({ Office.xlsx(file) }) { sheets ->
@@ -739,36 +765,65 @@ object Md {
 /** Minimal readers for OOXML files (docx / pptx / xlsx): text and structure, no layout engine. */
 object Office {
     private const val F = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-    private fun on(p: XmlPullParser): Boolean { val v = p.getAttributeValue(null, "w:val"); return v == null || (v != "0" && v != "false" && v != "none") }
+    private fun ln(p: XmlPullParser): String = p.name.substringAfter(':')
+    private fun att(p: XmlPullParser, n: String): String? {
+        for (i in 0 until p.attributeCount) if (p.getAttributeName(i).substringAfter(':') == n) return p.getAttributeValue(i)
+        return null
+    }
+    private fun on(p: XmlPullParser): Boolean { val v = att(p, "val"); return v == null || (v != "0" && v != "false" && v != "none") }
+    private fun mainPart(z: ZipFile): String = Ox.rels(z, "").values.firstOrNull { it.type.endsWith("/officeDocument") }?.target ?: "word/document.xml"
+
+    /** Pictures of a Word file in reading order (for documents that are only images). */
+    fun docxImages(f: File, maxPx: Int, limit: Int = 24): List<Bitmap> = ZipFile(f).use { z ->
+        val main = mainPart(z)
+        val rels = Ox.rels(z, main)
+        val p = parser(z, main) ?: return@use emptyList<Bitmap>()
+        val out = ArrayList<Bitmap>(); val seen = HashSet<String>()
+        var ev = p.eventType
+        while (ev != XmlPullParser.END_DOCUMENT && out.size < limit) {
+            if (ev == XmlPullParser.START_TAG && ln(p) == "blip") {
+                val id = att(p, "embed"); val t = if (id != null) rels[id]?.target else null
+                if (t != null && seen.add(t)) Ox.image(z, t, maxPx)?.let { out += it }
+            }
+            ev = p.next()
+        }
+        out
+    }
     private fun parser(z: ZipFile, entry: String): XmlPullParser? {
         val e = z.getEntry(entry) ?: return null
         return Xml.newPullParser().also { it.setInput(z.getInputStream(e), null) }
     }
 
     fun docx(f: File): CharSequence = ZipFile(f).use { z ->
-        val p = parser(z, "word/document.xml") ?: throw IllegalStateException("Not a valid Word file")
+        val p = parser(z, mainPart(z)) ?: throw IllegalStateException("Not a valid Word file")
         val sb = SpannableStringBuilder()
         var paraStart = 0; var style = ""; var list = false
         var b = false; var i = false; var u = false; var st = false
         var inRPr = false; var inPPr = false; var inT = false; var cell = 0
         var ev = p.eventType
+        var skip = 0                  // inside mc:Fallback: a second copy of what the mc:Choice already holds
         while (ev != XmlPullParser.END_DOCUMENT) {
+            if (skip > 0) {
+                if (ev == XmlPullParser.START_TAG) skip++ else if (ev == XmlPullParser.END_TAG) skip--
+                ev = p.next(); continue
+            }
+            if (ev == XmlPullParser.START_TAG && ln(p) == "Fallback") { skip = 1; ev = p.next(); continue }
             when (ev) {
-                XmlPullParser.START_TAG -> when (p.name) {
-                    "w:p" -> { paraStart = sb.length; style = ""; list = false }
-                    "w:pPr" -> inPPr = true
-                    "w:pStyle" -> if (inPPr) style = p.getAttributeValue(null, "w:val") ?: ""
-                    "w:numPr" -> list = true
-                    "w:r" -> { b = false; i = false; u = false; st = false }
-                    "w:rPr" -> inRPr = true
-                    "w:b" -> if (inRPr && !inPPr) b = on(p)
-                    "w:i" -> if (inRPr && !inPPr) i = on(p)
-                    "w:u" -> if (inRPr && !inPPr) u = on(p)
-                    "w:strike" -> if (inRPr && !inPPr) st = on(p)
-                    "w:t" -> inT = true
-                    "w:tab" -> if (!inPPr) sb.append('\t')
-                    "w:br", "w:cr" -> sb.append('\n')
-                    "w:tc" -> cell++
+                XmlPullParser.START_TAG -> when (ln(p)) {
+                    "p" -> { paraStart = sb.length; style = ""; list = false }
+                    "pPr" -> inPPr = true
+                    "pStyle" -> if (inPPr) style = att(p, "val") ?: ""
+                    "numPr" -> list = true
+                    "r" -> { b = false; i = false; u = false; st = false }
+                    "rPr" -> inRPr = true
+                    "b" -> if (inRPr && !inPPr) b = on(p)
+                    "i" -> if (inRPr && !inPPr) i = on(p)
+                    "u" -> if (inRPr && !inPPr) u = on(p)
+                    "strike" -> if (inRPr && !inPPr) st = on(p)
+                    "t" -> inT = true
+                    "tab" -> if (!inPPr) sb.append('\t')
+                    "br", "cr" -> sb.append('\n')
+                    "tc" -> cell++
                 }
                 XmlPullParser.TEXT -> if (inT) {
                     val s = sb.length; sb.append(p.text)
@@ -777,11 +832,11 @@ object Office {
                     if (u) sb.setSpan(UnderlineSpan(), s, sb.length, F)
                     if (st) sb.setSpan(StrikethroughSpan(), s, sb.length, F)
                 }
-                XmlPullParser.END_TAG -> when (p.name) {
-                    "w:pPr" -> inPPr = false
-                    "w:rPr" -> inRPr = false
-                    "w:t" -> inT = false
-                    "w:p" -> {
+                XmlPullParser.END_TAG -> when (ln(p)) {
+                    "pPr" -> inPPr = false
+                    "rPr" -> inRPr = false
+                    "t" -> inT = false
+                    "p" -> {
                         if (list && cell == 0) sb.insert(paraStart, "•  ")
                         val lv = style.filter { it.isDigit() }.toIntOrNull() ?: 1
                         val head = style.startsWith("Heading", true) || style.startsWith("Title", true) || style.startsWith("Subtitle", true)
@@ -792,8 +847,8 @@ object Office {
                         sb.append(if (cell > 0) " " else "\n")
                         if (cell == 0 && !list) { val s = sb.length; sb.append('\n'); sb.setSpan(RelativeSizeSpan(0.45f), s, s + 1, F) }
                     }
-                    "w:tc" -> { cell--; sb.append("  │  ") }
-                    "w:tr" -> sb.append('\n')
+                    "tc" -> { cell--; sb.append("  │  ") }
+                    "tr" -> sb.append('\n')
                 }
             }
             ev = p.next()
