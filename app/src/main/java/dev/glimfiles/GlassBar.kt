@@ -17,15 +17,32 @@ import com.example.liquidglass.LiquidGlassView
 
 val Int.dp: Int get() = (this * Resources.getSystem().displayMetrics.density).toInt()
 
+fun isNight(c: Context) = c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+/**
+ * Fill for every liquid-glass surface. Dark mode follows iOS 26 "Customize": a see-through dark pane (the backdrop shows through,
+ * heavily blurred) instead of a near-opaque grey slab. Light mode is unchanged.
+ */
+fun glassFillFor(night: Boolean, surface: Int): Int =
+    if (night) Color.argb(0x66, 0x16, 0x17, 0x19) else (surface and 0x00FFFFFF) or (0xE0 shl 24)
+
 /** Floating capsule of real liquid glass (same library and tuning as Glimkey's GlassBar). [src] is what slides under it. */
 class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGlassView(ctx) {
     private val idle = Runnable { enableDynamicBackground = false; invalidate() }
     init {
         cornerRadius = 999f
-        bevelWidth = 20.dp.toFloat()
-        refractionHeight = 16.dp.toFloat()
-        dispersionStrength = 0.08f
-        blurAmount = 0.3f
+        if (isNight(ctx)) {
+            // dark glass: strong frosted blur, soft lensing at the rim, a touch of colour fringe
+            bevelWidth = 18.dp.toFloat()
+            refractionHeight = 14.dp.toFloat()
+            dispersionStrength = 0.06f
+            blurAmount = 0.6f
+        } else {
+            bevelWidth = 20.dp.toFloat()
+            refractionHeight = 16.dp.toFloat()
+            dispersionStrength = 0.08f
+            blurAmount = 0.3f
+        }
         glassTint = tint
         enablePressEffect = false
     }
@@ -113,19 +130,36 @@ class GlassBar(ctx: Context, private val src: () -> View?, tint: Int) : LiquidGl
 
 /** Thin rim light around a capsule (ColorOS 17 contour glow). Sits on top of the glass and ignores touches. */
 class GlowRing(ctx: Context) : View(ctx) {
+    private val night = isNight(ctx)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f.dp }
+    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f.dp }   // dark mode: soft glow just inside the rim
+    private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)                                                           // dark mode: faint specular wash from the top
     private val r = RectF()
     /** Corner radius in px; null = full capsule. A menu card must pass its own radius or the ring draws huge arcs across it. */
     var radius: Float? = null
         set(v) { if (field != v) { field = v; invalidate() } }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val cols = if (night) intArrayOf(0x55FFFFFF, 0x0AFFFFFF, 0x0AFFFFFF, 0x40FFFFFF) else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
-        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, floatArrayOf(0f, .35f, .65f, 1f), Shader.TileMode.CLAMP)
+        val pos = floatArrayOf(0f, .35f, .65f, 1f)
+        val cols = if (night) intArrayOf(0xCCFFFFFF.toInt(), 0x14FFFFFF, 0x14FFFFFF, 0x99FFFFFF.toInt())
+                   else intArrayOf(0xCCFFFFFF.toInt(), 0x12FFFFFF, 0x12FFFFFF, 0x99FFFFFF.toInt())
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), cols, pos, Shader.TileMode.CLAMP)
+        if (night) {
+            inner.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0x40FFFFFF, 0x00FFFFFF, 0x00FFFFFF, 0x2EFFFFFF), pos, Shader.TileMode.CLAMP)
+            sheen.shader = LinearGradient(0f, 0f, 0f, h * 0.6f, 0x1CFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        }
     }
     override fun onDraw(c: Canvas) {
-        val i = p.strokeWidth / 2; r.set(i, i, width - i, height - i)
+        val i = p.strokeWidth / 2
         val rr = minOf(radius ?: (height / 2f), width / 2f, height / 2f) - i
+        if (night) {
+            r.set(0f, 0f, width.toFloat(), height.toFloat())
+            c.drawRoundRect(r, rr + i, rr + i, sheen)
+            val j = inner.strokeWidth / 2 + i
+            r.set(j, j, width - j, height - j)
+            val ir = maxOf(rr - inner.strokeWidth / 2, 0f)
+            c.drawRoundRect(r, ir, ir, inner)
+        }
+        r.set(i, i, width - i, height - i)
         c.drawRoundRect(r, rr, rr, p)
     }
 }

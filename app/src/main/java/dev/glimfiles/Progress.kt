@@ -162,6 +162,7 @@ class Island(ctx: Context, src: () -> View?, tint: Int, ink: Int, accent: Int, f
 
     init {
         addView(glass, LayoutParams(-1, -1))
+        if (isNight(ctx)) addView(GlowRing(ctx).apply { radius = 30.dp.toFloat() }, LayoutParams(-1, -1))
         val row = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(icon, LinearLayout.LayoutParams(24.dp, 24.dp).apply { marginEnd = 12.dp })

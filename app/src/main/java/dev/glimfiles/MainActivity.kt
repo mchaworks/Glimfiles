@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
         arrayOf(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), floatArrayOf(t, t, t, t, 0f, 0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 0f, t, t, t, t), floatArrayOf(t, t, t, t, t, t, t, t))
     }
     private fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = r.dp.toFloat() }
-    private fun glassFill() = ColorUtils.setAlphaComponent(surface, if (night) 0xD4 else 0xE0)
+    private fun glassFill() = glassFillFor(night, surface)
     private val onPrimary by lazy { mc(MR.attr.colorOnPrimary, Color.WHITE) }
     /** Tonal card colour for grouped rows, inputs and chips inside sheets and dialogs. */
     private val tonal by lazy { if (night) ColorUtils.blendARGB(surface, Color.WHITE, 0.07f) else pageBg }
@@ -349,7 +349,7 @@ class MainActivity : AppCompatActivity() {
         bar.addView(barRow, FrameLayout.LayoutParams(-1, -1))
         bar.enableSlide(barRow, (onSurface and 0x00FFFFFF) or (0x26 shl 24))
         pill = View(this).apply {
-            background = GradientDrawable().apply { setColor(ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
+            background = GradientDrawable().apply { setColor(if (night) 0x2EFFFFFF else ColorUtils.setAlphaComponent(primary, 0x1F)); cornerRadius = 999f }
             alpha = 0f
         }
         bar.addView(pill, 0, FrameLayout.LayoutParams(1, 1))
@@ -1439,6 +1439,6 @@ class MainActivity : AppCompatActivity() {
         m += MenuEntry("Properties", R.drawable.ic_info) { props(e) }
         m += MenuEntry("Delete", R.drawable.ic_delete, true) { confirmDelete(listOf(e.path)) }
         val unfocus = focusOn(row)
-        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, 0xF4), hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
+        GlassMenu(this, m, ColorUtils.setAlphaComponent(surface, if (night) 0xB0 else 0xF4), if (night) 0x40FFFFFF else hair, onSurface, errorC, selectedBg, medium).show(list, lastX.toInt(), lastY.toInt(), unfocus)
     }
 }

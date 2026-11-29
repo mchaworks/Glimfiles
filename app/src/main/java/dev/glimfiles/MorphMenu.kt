@@ -50,7 +50,7 @@ class MorphMenu(
         val lay = Layer(ctx, tint).apply { isClickable = true }          // also catches taps outside the card
         val card = GlassBar(ctx, src, tint).apply {
             blurAmount = 0.9f                                          // heavy blur: the storage card edge behind no longer reads as a line
-            glassTint = (tint and 0x00FFFFFF) or (0xF2 shl 24)
+            glassTint = (tint and 0x00FFFFFF) or ((if (isNight(ctx)) 0x8C else 0xF2) shl 24)
             bevelWidth = 10.dp.toFloat(); refractionHeight = 6.dp.toFloat(); dispersionStrength = 0f   // big card: strong lensing bends the edges behind it into curved lines
         }
         val ring = GlowRing(ctx)

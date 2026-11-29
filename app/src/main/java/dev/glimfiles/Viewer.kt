@@ -115,7 +115,7 @@ class ViewerActivity : Activity() {
     private val dim by lazy { mc(MR.attr.colorOnSurfaceVariant, Color.GRAY) }
     private val primary by lazy { mc(MR.attr.colorPrimary, 0xFF4A4D55.toInt()) }
     private val errorC by lazy { mc(MR.attr.colorError, Color.RED) }
-    private val glassFill by lazy { ColorUtils.setAlphaComponent(surface, if (night) 0xD4 else 0xE0) }
+    private val glassFill by lazy { glassFillFor(night, surface) }
     private val codeBg by lazy { (ink and 0x00FFFFFF) or (0x14 shl 24) }
     private val medium: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_medium) ?: Typeface.DEFAULT_BOLD }
     private val bold: Typeface by lazy { ResourcesCompat.getFont(this, R.font.gsr_bold) ?: Typeface.DEFAULT_BOLD }
