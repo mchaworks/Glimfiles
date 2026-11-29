@@ -86,12 +86,15 @@ object Opening {
      */
     private fun flyInto(p: SplashScreenViewProvider, logo: View, pill: View?) {
         val icon = p.iconView
-        val w = icon.width.toFloat()
-        val cy = w * 56.7f / 108f                                   // the bars are centred on y = 56.7 of the 108 viewport
-        icon.pivotX = w / 2f; icon.pivotY = cy
-        val srcW = w * 60.48f * SPLASH_SCALE / 108f
+        // The system draws the 108-viewport splash drawable 288dp wide, centred on the icon view, whatever size the view itself reports
+        // (on Android 12+ the view is smaller than the drawing, so sizing the mark from icon.width made it land ~1.5x too big and pop).
+        val drawn = 288.dp.toFloat()
+        val pivX = icon.width / 2f
+        val pivY = icon.height / 2f + drawn * (56.7f - 54f) / 108f   // the bars are centred on y = 56.7 of the 108 viewport
+        icon.pivotX = pivX; icon.pivotY = pivY
+        val srcW = drawn * 60.48f * SPLASH_SCALE / 108f
         val at = IntArray(2); icon.getLocationInWindow(at)
-        val sx = at[0] + w / 2f; val sy = at[1] + cy
+        val sx = at[0] + pivX; val sy = at[1] + pivY
         val bg = p.view.background?.mutate()
         val loc = IntArray(2)
         val dp = 1.dp.toFloat()
