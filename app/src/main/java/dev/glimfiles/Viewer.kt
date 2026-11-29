@@ -370,7 +370,7 @@ class ViewerActivity : Activity() {
             layoutManager = lm; clipToPadding = false; overScrollMode = View.OVER_SCROLL_NEVER
             setPadding(0, topI + 64.dp, 0, botI + 90.dp); setItemViewCacheSize(2)
         }
-        val pageTv = TextView(this).apply { textSize = 15f; typeface = medium; setTextColor(ink); gravity = Gravity.CENTER; setPadding(22.dp, 0, 22.dp, 0) }
+        val pageTv = TextView(this).apply { textSize = 15f; typeface = medium; setTextColor(ink); gravity = Gravity.CENTER; setPadding(0, 0, 0, 0) }
         fun pageNow(): Int = max(0, (if (lm.findFirstCompletelyVisibleItemPosition() >= 0) lm.findFirstCompletelyVisibleItemPosition() else lm.findFirstVisibleItemPosition()))
         pageTv.text = "1 / ${d.w.size}"
         rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -413,7 +413,11 @@ class ViewerActivity : Activity() {
             }
         }
         content.addView(ZoomFrame(this).apply { addView(rv, FrameLayout.LayoutParams(-1, -1)) }, FrameLayout.LayoutParams(-1, -1))
-        if (d.w.size > 1) dock(pageTv, -2, 48)
+        if (d.w.size > 1) {
+            val n = d.w.size
+            val w = pageTv.paint.measureText("$n / $n").toInt() + 44.dp      // fixed size from the widest label: a small pill, centred at the bottom
+            dock(pageTv, w, 44)
+        }
     }
 
     // ---------- text / markdown ----------
