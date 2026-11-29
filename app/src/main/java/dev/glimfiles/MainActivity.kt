@@ -56,6 +56,8 @@ private class Row(val kind: Int, val text: String = "", val sub: String = "", va
 /** State of a Settings-page switch row (6) and chip row (7); data classes so the list diff can tell when they changed. */
 private data class Sw(val on: Boolean)
 private data class Ch(val names: List<String>, val sel: Int)
+private class ANode(val norm: String, val orig: String, val dir: Boolean, val size: Long)
+private class AItem(val full: String, val dir: Boolean, val size: Long, val up: Boolean = false)
 /** Rows that share one rounded card: files / places (1), switches (6), chip pickers (7). */
 private fun grouped(kind: Int) = kind == 1 || kind == 6 || kind == 7
 /** Theme to come back to after a night-mode switch recreates the activity: the Settings page itself. */
@@ -173,7 +175,11 @@ class MainActivity : AppCompatActivity() {
     private val virtual get() = cwd.startsWith("@")
     /** Same hue family as the wallpaper-driven accent, so fixed colours stop fighting Material You. */
     private fun tone(c: Int) = MaterialColors.harmonize(c, primary)
-    private fun hereDir(p: String) = if (virtual) (File(p).parent ?: int) else cwd
+    private fun hereDir(p: String): String = when {
+        p.startsWith(cacheDir.path) -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path   // opened from another app / from inside an archive
+        virtual || cwd == "" -> File(p).parent ?: int
+        else -> cwd
+    }
     private var sdCache: List<String>? = null
     private fun sdRoots() = sdCache ?: getExternalFilesDirs(null).drop(1).filterNotNull().map { it.path.substringBefore("/Android") }.also { sdCache = it }
 
@@ -198,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 29) { window.isNavigationBarContrastEnforced = false; window.isStatusBarContrastEnforced = false }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(pageBg))      // whatever shows behind the bars is the page colour, never white
         prefs = getSharedPreferences("glimfiles", MODE_PRIVATE)
+        Archive.tmp = cacheDir
         Fs.root = prefs.getBoolean("root", false)
         hidden = prefs.getBoolean("hidden", false)
         cols = prefs.getBoolean("cols", false)
@@ -225,8 +232,9 @@ class MainActivity : AppCompatActivity() {
         })
         load("")
         restoreCwd?.let { restoreCwd = null; if (it != "") load(it) }
+        if (b == null) handleExternal()
         // root-file copies made for viewers (see Fs.readable) used to pile up in the cache forever
-        ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.delete() } } catch (_: Throwable) {} }
+        ex.execute { try { val old = System.currentTimeMillis() - 3_600_000L; cacheDir.listFiles()?.filter { it.name.startsWith("open_") && it.lastModified() < old }?.forEach { it.deleteRecursively() } } catch (_: Throwable) {} }
     }
 
     /**
@@ -1084,6 +1092,15 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime(f)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), e.name))
     }
 
+    /** An archive handed over by OpenActivity ("Open with" from Chrome, WhatsApp...): show its menu at once. */
+    private fun handleExternal() {
+        val p = intent?.getStringExtra(OpenActivity.EXTRA_PATH) ?: return
+        val n = intent.getStringExtra(OpenActivity.EXTRA_NAME) ?: File(p).name
+        intent.removeExtra(OpenActivity.EXTRA_PATH)
+        val f = File(p)
+        ui.post { archiveMenu(Entry(p, n, false, f.length(), f.lastModified(), "")) }
+    }
+
     // ---- archives (ZArchiver-style) ----
     private fun archiveMenu(e: Entry) {
         val here = hereDir(e.path); val base = Archive.baseName(e.name)
@@ -1138,20 +1155,119 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Folder-by-folder view of an archive. Tap: enter a folder / open a file straight from the archive. Long-press: mark for extract / delete. */
     private fun showArchive(e: Entry, list: List<AEntry>, pw: String?) {
-        val shown = list.take(3000)
-        val labels = shown.map { (if (it.dir) "\uD83D\uDCC1 " else "") + it.name + (if (!it.dir && it.size >= 0) "  ·  " + size(it.size) else "") }.toTypedArray()
-        val checked = BooleanArray(shown.size)
+        val nodes = list.map { ANode(it.name.replace('\\', '/').removePrefix("./").trim('/'), it.name, it.dir, it.size) }.filter { it.norm.isNotEmpty() }
+        var cur = ""
+        val picked = linkedSetOf<String>()
+        var items = listOf<AItem>()
+        val labels = ArrayList<String>()
+        val ad = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        val lv = ListView(this).apply { adapter = ad; divider = null }
         val dest = File(hereDir(e.path), Archive.baseName(e.name))
-        MaterialAlertDialogBuilder(this)
-            .setTitle(e.name + "  ·  " + list.size + (if (list.size > shown.size) " (first ${shown.size} shown)" else ""))
-            .setMultiChoiceItems(labels, checked) { _, i, c -> checked[i] = c }
-            .setPositiveButton("Extract selected") { _, _ ->
-                val only = shown.indices.filter { checked[it] }.map { shown[it].name }.toSet()
-                if (only.isEmpty()) toast("Select items first") else extractFlow(e, dest, only, pw)
+        lateinit var dlg: AlertDialog
+        fun origs(sel: Collection<String>) = nodes.filter { n -> sel.any { s -> n.norm == s || n.norm.startsWith("$s/") } }.map { it.orig }.toSet()
+        fun rebuild() {
+            val kids = LinkedHashMap<String, AItem>()
+            for (n in nodes) {
+                if (!n.norm.startsWith(cur) || n.norm == cur.trimEnd('/')) continue
+                val rest = n.norm.removePrefix(cur)
+                val first = rest.substringBefore('/')
+                if (kids[first] == null) { val d = rest.contains('/') || n.dir; kids[first] = AItem(cur + first, d, if (d) 0 else n.size) }
             }
-            .setNeutralButton("Extract all") { _, _ -> extractFlow(e, dest, null, pw) }
+            val up = cur.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+            items = (if (cur.isNotEmpty()) listOf(AItem(up, true, 0, true)) else emptyList()) +
+                kids.values.sortedWith(compareBy<AItem>({ !it.dir }, { it.full.lowercase() }))
+            labels.clear()
+            items.forEach { it0 ->
+                labels += if (it0.up) "\u21B0  .." else (if (it0.full in picked) "\u2713 " else "") + (if (it0.dir) "\uD83D\uDCC1 " else "") +
+                    it0.full.substringAfterLast('/') + (if (!it0.dir && it0.size >= 0) "  \u00B7  " + size(it0.size) else "")
+            }
+            ad.notifyDataSetChanged()
+            dlg.setTitle(e.name + (if (cur.isEmpty()) "" else "  \u203A  " + cur.trimEnd('/')) + (if (picked.isEmpty()) "" else "  \u00B7  ${picked.size} selected"))
+        }
+        lv.setOnItemClickListener { _, _, i, _ ->
+            val item = items[i]
+            when {
+                item.up -> { cur = item.full; rebuild() }
+                item.dir -> { cur = item.full + "/"; rebuild() }
+                else -> nodes.firstOrNull { it.norm == item.full }?.let { openFromArchive(e, it.orig, pw) }
+            }
+        }
+        lv.setOnItemLongClickListener { _, _, i, _ ->
+            val item = items[i]
+            if (!item.up) { if (!picked.add(item.full)) picked.remove(item.full); rebuild() }
+            true
+        }
+        dlg = MaterialAlertDialogBuilder(this).setTitle(e.name).setView(lv)
+            .setPositiveButton("Extract") { _, _ ->
+                val only: Set<String>? = when { picked.isNotEmpty() -> origs(picked); cur.isNotEmpty() -> origs(listOf(cur.trimEnd('/'))); else -> null }
+                extractFlow(e, dest, only, pw)
+            }
+            .setNeutralButton("More") { _, _ ->
+                val rows = mutableListOf(
+                    SheetRow("Extract all", R.drawable.ic_extract) { extractFlow(e, dest, null, pw) },
+                    SheetRow("Test archive", R.drawable.ic_check) { extractFlow(e, File(cacheDir, "test"), null, pw, test = true) },
+                )
+                if (picked.isNotEmpty() && Archive.canEdit(e.name) && !e.path.startsWith(cacheDir.path)) {
+                    val del = origs(picked)
+                    rows += SheetRow("Delete ${picked.size} from archive", R.drawable.ic_delete, danger = true) {
+                        MaterialAlertDialogBuilder(this).setTitle("Delete from ${e.name}?").setMessage("This can't be undone.")
+                            .setPositiveButton("Delete") { _, _ -> busy("Updating archive…") { Archive.removeFromZip(File(e.path), del, pw) } }
+                            .setNegativeButton("Cancel", null).show()
+                    }
+                }
+                choose(e.name, listOf(rows), "${list.size} items")
+            }
             .setNegativeButton("Close", null).show()
+        rebuild()
+    }
+
+    /** Extracts just this one entry to the cache and opens it (viewer, or another app); nested archives open as archives. */
+    private fun openFromArchive(e: Entry, orig: String, pw: String?) {
+        island.show("Opening…", true)
+        ex.execute {
+            val dest = File(cacheDir, "open_" + System.nanoTime())
+            val err: Throwable? = try {
+                Archive.extract(Fs.readable(e.path, cacheDir), dest, pw, setOf(orig)) { pct -> ui.post { island.progress(pct) } }; null
+            } catch (t: Throwable) { t }
+            ui.post {
+                island.hideNow()
+                if (err is NeedPassword) { dest.deleteRecursively(); askPassword(e.name, err.wrong) { p -> openFromArchive(e, orig, p) } }
+                else if (err != null) { dest.deleteRecursively(); toast(err.message ?: "Error") }
+                else {
+                    val f = dest.walkTopDown().firstOrNull { it.isFile }
+                    if (f == null) toast("Couldn't extract this item") else open(Entry(f.path, f.name, false, f.length(), f.lastModified(), ""))
+                }
+            }
+        }
+    }
+
+    /** "Add to archive…": adds the selection to an existing zip, or makes a new one. */
+    private fun addToArchive(items: List<String>) {
+        askPath("Add to zip (new or existing)", File(hereDir(items[0]), File(items[0]).nameWithoutExtension + ".zip").path) { p ->
+            if (!p.lowercase().endsWith(".zip")) { toast("Use a .zip path"); return@askPath }
+            if (selectMode) endSelect()
+            addZip(items, File(p), null)
+        }
+    }
+
+    private fun addZip(items: List<String>, zip: File, pw: String?) {
+        val src = items.filter { File(it).canonicalPath != zip.canonicalPath }
+        if (src.isEmpty()) return
+        island.show("Adding…", true)
+        ex.execute {
+            var last = -1
+            val err: Throwable? = try { Archive.addToZip(src, zip, pw) { pct -> if (pct != last) { last = pct; ui.post { island.progress(pct) } } }; null } catch (t: Throwable) { t }
+            ui.post {
+                when {
+                    err == null -> island.finish("Done")
+                    err is NeedPassword -> { island.hideNow(); askPassword(zip.name, err.wrong) { p -> addZip(items, zip, p) } }
+                    else -> { island.hideNow(); toast(err.message ?: "Error") }
+                }
+                if (cwd != "") load(cwd) else buildRows()
+            }
+        }
     }
 
     private fun askPassword(title: String, wrong: Boolean, ok: (String) -> Unit) {
@@ -1178,13 +1294,16 @@ class MainActivity : AppCompatActivity() {
         val name = field(EditText(this).apply { setText(base); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT; setSelection(base.length) })
         val pw = field(EditText(this).apply { hint = "Password (optional)"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD })
         val pwLabel = label("Encryption: AES-256, zip only")
+        val splits = listOf("Off" to 0L, "10 MB" to (10L shl 20), "50 MB" to (50L shl 20), "100 MB" to (100L shl 20), "500 MB" to (500L shl 20), "1 GB" to (1L shl 30), "2 GB" to (2L shl 30), "4 GB" to (4L shl 30))
+        var si = 0
+        val spl = chips(splits.map { it.first }, 0) { si = it }
         var fi = 0; var li = 2
         val fmt = chips(fmts.map { it.label }, 0) { fi = it; val on = fmts[it].password; pw.visibility = if (on) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility }
         val lvl = chips(levels.map { it.first }, 2) { li = it }
         pw.visibility = if (fmts[0].password) View.VISIBLE else View.GONE; pwLabel.visibility = pw.visibility
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(24.dp, 8.dp, 24.dp, 0)
-            addView(name); addView(label("Format")); addView(fmt); addView(label("Compression")); addView(lvl); addView(pwLabel); addView(pw, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
+            addView(name); addView(label("Format")); addView(fmt); addView(label("Compression")); addView(lvl); addView(label("Split into parts")); addView(spl); addView(pwLabel); addView(pw, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
         }
         MaterialAlertDialogBuilder(this).setTitle("Compress ${items.size} item${if (items.size == 1) "" else "s"}").setView(box)
             .setPositiveButton("Compress") { _, _ ->
@@ -1194,7 +1313,7 @@ class MainActivity : AppCompatActivity() {
                 val pass = if (f.password) pw.text.toString().ifEmpty { null } else null
                 val out = File(Fs.uniq(dir, n + f.ext))
                 if (selectMode) endSelect()
-                busyP("Compressing…") { prog -> Archive.compress(items, out, f, level, pass, prog) }
+                busyP("Compressing…") { prog -> Archive.compress(items, out, f, level, pass, prog, splits[si].second) }
             }.setNegativeButton("Cancel", null).show()
     }
 
@@ -1213,6 +1332,7 @@ class MainActivity : AppCompatActivity() {
         val one = sel.singleOrNull()?.let { p -> all.firstOrNull { it.path == p } }
         val g1 = mutableListOf(
             SheetRow("Compress…", R.drawable.ic_compress) { compressDialog() },
+            SheetRow("Add to archive…", R.drawable.ic_add) { addToArchive(sel.toList()) },
             SheetRow("Select all", R.drawable.ic_check) { sel.addAll(rows.mapNotNull { it.e?.path }); refresh() },
         )
         val g2 = mutableListOf<SheetRow>()

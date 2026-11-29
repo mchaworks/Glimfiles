@@ -3,6 +3,7 @@
 -keep class org.tukaani.xz.** { *; }
 -keep class net.lingala.zip4j.** { *; }
 -keep class com.github.junrar.** { *; }
+-keep class com.github.luben.zstd.** { *; }
 -keep class com.example.liquidglass.** { *; }
 
 # optional dependencies these libraries mention but we do not ship

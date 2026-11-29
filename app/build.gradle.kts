@@ -25,6 +25,7 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")        // opening: system icon-grow + our logo blur-out
     implementation("org.apache.commons:commons-compress:1.26.2")   // zip, tar, gz, bz2, xz, 7z
     implementation("org.tukaani:xz:1.9")
+    implementation("com.github.luben:zstd-jni:1.5.6-3@aar")         // .zst / .tar.zst (native, ships in the APK)
     implementation("net.lingala.zip4j:zip4j:2.11.5")                // encrypted zip (AES), fast zip listing
     implementation("com.github.junrar:junrar:7.5.5")                // rar (RAR4) extract
     implementation("com.github.QWEA0:liquidglass:v2.0.11")          // same real liquid glass as Glimkey

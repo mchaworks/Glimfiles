@@ -39,7 +39,7 @@ object Cat {
             "audio" -> "$TYPE=${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO}"
             "docs" -> exts("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "epub", "odt")
             "apk" -> exts("apk")
-            "zip" -> exts("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz")
+            "zip" -> exts("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "lz4", "zst", "lzma", "iso", "cab", "arj", "cpio", "xapk", "apks", "apkm", "001")
             else -> "$SIZE>0"
         }
         return "$kind AND $SIZE>0 AND $DATA NOT LIKE '%/Android/%' AND $DATA NOT LIKE '%/.%'"

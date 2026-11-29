@@ -8,6 +8,10 @@ import net.lingala.zip4j.model.enums.AesKeyStrength
 import net.lingala.zip4j.model.enums.CompressionLevel
 import net.lingala.zip4j.model.enums.CompressionMethod
 import net.lingala.zip4j.model.enums.EncryptionMethod
+import org.apache.commons.compress.archivers.ArchiveEntry
+import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
+import org.apache.commons.compress.archivers.arj.ArjArchiveInputStream
+import org.apache.commons.compress.archivers.cpio.CpioArchiveInputStream
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.sevenz.SevenZMethod
 import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration
@@ -20,7 +24,10 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipParameters
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import org.apache.commons.compress.utils.CountingInputStream
+import org.apache.commons.compress.utils.MultiReadOnlySeekableByteChannel
 import java.io.*
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -35,26 +42,110 @@ enum class Format(val label: String, val ext: String, val password: Boolean = fa
 
 /**
  * ZArchiver-style archive handling.
- * Open / list / extract (all or selected) / test: zip, jar, apk (also AES-encrypted zip), 7z (also password), rar (RAR4, also password),
- * tar, tar.gz, tgz, tar.bz2, tbz2, tar.xz, txz, and single gz / bz2 / xz files.
- * Create: zip (deflate, store, AES-256 password), 7z (LZMA2), tar, tar.gz, tar.bz2, tar.xz, each with a compression level.
+ * Open / list / extract (all, selected, or one entry) / test:
+ *   zip, jar, apk, xapk, apks, apkm, aab, war, cbz (also AES-encrypted zip), 7z (also password), rar (RAR4, also password),
+ *   tar (+ .gz .bz2 .xz .lz4 .zst .lzma .Z), cpio, ar / deb, arj, iso / img (ISO 9660, Joliet, Rock Ridge), cab (stored + MSZIP),
+ *   single gz / bz2 / xz / lz4 / zst / lzma / Z files.
+ * Multi-part: x.7z.001, x.zip.001, x.tar.gz.001 (any .NNN set), x.z01 + x.zip, x.part1.rar, x.rar + x.r00.
+ * Create: zip (deflate, store, AES-256 password), 7z (LZMA2), tar, tar.gz, tar.bz2, tar.xz, each with a compression level and an optional split size (.001, .002 ...).
+ * Edit: add files to / delete files from a zip.
  */
 object Archive {
-    private val exts = listOf("zip", "jar", "apk", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "tbz", "xz", "txz")
-    fun isArchive(name: String) = name.lowercase().let { n -> exts.any { n.endsWith(".$it") } }
+    /** Scratch folder for joined multi-part archives (MainActivity sets it to cacheDir). */
+    @Volatile var tmp: File = File(System.getProperty("java.io.tmpdir") ?: ".")
 
-    private enum class K { ZIP, SEVENZ, RAR, TAR, SINGLE }
-    private val tarComp = listOf(".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz")
+    private val zipExts = listOf("zip", "jar", "apk", "xapk", "apks", "apkm", "aab", "war", "cbz")
+    private val otherExts = listOf("7z", "rar", "tar", "arj", "cpio", "deb", "ar", "iso", "img", "cab")
+    private val singleExts = listOf("gz", "bz2", "xz", "lz4", "zst", "zstd", "lzma", "z", "tgz", "tbz2", "tbz", "txz", "tzst", "tlz", "taz")
+    private val tarComp = listOf(".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar.lz4", ".tar.zst", ".tar.zstd", ".tzst", ".tar.lzma", ".tlz", ".tar.z", ".taz")
+
+    // multi-part naming
+    private val numRe = Regex("(?i)^(.+)\\.(\\d{3})$")             // x.7z.001
+    private val zNNRe = Regex("(?i)^(.+)\\.z(\\d{2})$")            // x.z01  (+ x.zip)
+    private val rNNRe = Regex("(?i)^(.+)\\.r(\\d{2})$")            // x.r00  (+ x.rar)
+    private val partRe = Regex("(?i)^(.+)\\.part0*(\\d+)\\.rar$")  // x.part1.rar
+
+    /** "x.7z.001" -> "x.7z", "x.z01" -> "x.zip", "x.r00" -> "x.rar" */
+    private fun logical(name: String): String {
+        numRe.matchEntire(name)?.let { return it.groupValues[1] }
+        zNNRe.matchEntire(name)?.let { return it.groupValues[1] + ".zip" }
+        rNNRe.matchEntire(name)?.let { return it.groupValues[1] + ".rar" }
+        return name
+    }
+
+    fun isArchive(name: String): Boolean {
+        val l = logical(name).lowercase()
+        return (zipExts + otherExts + singleExts).any { l.endsWith(".$it") } || tarComp.any { l.endsWith(it) }
+    }
+
+    /** Only zip-like archives can be changed in place (add / delete files). */
+    fun canEdit(name: String) = kind(name) == K.ZIP
+
+    private enum class K { ZIP, SEVENZ, RAR, TAR, CPIO, AR, ARJ, ISO, CAB, SINGLE }
+
     private fun kind(n: String): K {
-        val l = n.lowercase()
+        val l = logical(n).lowercase()
         return when {
-            l.endsWith(".zip") || l.endsWith(".jar") || l.endsWith(".apk") -> K.ZIP
+            l.endsWith(".tar") || tarComp.any { l.endsWith(it) } -> K.TAR
+            zipExts.any { l.endsWith(".$it") } -> K.ZIP
             l.endsWith(".7z") -> K.SEVENZ
             l.endsWith(".rar") -> K.RAR
-            l.endsWith(".tar") || tarComp.any { l.endsWith(it) } -> K.TAR
+            l.endsWith(".arj") -> K.ARJ
+            l.endsWith(".cpio") -> K.CPIO
+            l.endsWith(".deb") || l.endsWith(".ar") -> K.AR
+            l.endsWith(".iso") || l.endsWith(".img") -> K.ISO
+            l.endsWith(".cab") -> K.CAB
             else -> K.SINGLE
         }
     }
+
+    /** All the .NNN files of a set, in order. */
+    private fun parts(f: File): List<File> {
+        val base = numRe.matchEntire(f.name)?.groupValues?.get(1) ?: return listOf(f)
+        val dir = f.parentFile ?: return listOf(f)
+        val re = Regex("(?i)^" + Regex.escape(base) + "\\.\\d{3}$")
+        return (dir.listFiles() ?: emptyArray()).filter { re.matches(it.name) }.sortedBy { it.name }.ifEmpty { listOf(f) }
+    }
+
+    /** Tapping the 2nd part, x.z01 or x.r00 opens the set through its first / main file. */
+    private fun canonical(f: File): File {
+        val dir = f.parentFile ?: return f
+        zNNRe.matchEntire(f.name)?.let { m -> File(dir, m.groupValues[1] + ".zip").let { if (it.exists()) return it } }
+        rNNRe.matchEntire(f.name)?.let { m -> File(dir, m.groupValues[1] + ".rar").let { if (it.exists()) return it } }
+        partRe.matchEntire(f.name)?.let { m ->
+            if ((m.groupValues[2].toIntOrNull() ?: 1) != 1) {
+                val first = (dir.listFiles() ?: emptyArray()).firstOrNull { x ->
+                    val y = partRe.matchEntire(x.name)
+                    y != null && y.groupValues[1] == m.groupValues[1] && y.groupValues[2].toIntOrNull() == 1
+                }
+                if (first != null) return first
+            }
+        }
+        numRe.matchEntire(f.name)?.let { m -> if (m.groupValues[2] != "001") File(dir, m.groupValues[1] + ".001").let { if (it.exists()) return it } }
+        return f
+    }
+
+    /** Resolves multi-part sets; .NNN sets of non-7z archives are joined into a temp file first (7z reads its parts directly). */
+    private fun <T> prepared(src: File, fn: (File, K) -> T): T {
+        val canon = canonical(src)
+        val k = kind(canon.name)
+        if (numRe.matchEntire(canon.name) != null && k != K.SEVENZ) {
+            val ps = parts(canon)
+            if (ps.size > 1) {
+                tmp.mkdirs()
+                val joined = File(tmp, "open_join_" + logical(canon.name))
+                FileOutputStream(joined).use { o ->
+                    val b = buffer.get()!!
+                    for (p in ps) FileInputStream(p).use { i -> while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n) } }
+                }
+                try { return fn(joined, k) } finally { joined.delete() }
+            }
+        }
+        return fn(canon, k)
+    }
+
+    /** Name for the output of a single compressed file: "x.gz" -> "x". */
+    private fun outName(f: File): String = logical(f.name).removePrefix("open_join_").let { n -> n.substringBeforeLast('.', n) }
 
     /** "photos.tar.gz" -> "photos" */
     fun baseName(name: String): String {
@@ -102,37 +193,64 @@ object Archive {
         fun pct() = (counter.bytesRead * 100 / len).toInt().coerceIn(0, 100)
     }
 
+    private fun compAlg(l: String): String? = when {
+        l.endsWith(".gz") || l.endsWith(".tgz") -> CompressorStreamFactory.GZIP
+        l.endsWith(".bz2") || l.endsWith(".tbz2") || l.endsWith(".tbz") -> CompressorStreamFactory.BZIP2
+        l.endsWith(".xz") || l.endsWith(".txz") -> CompressorStreamFactory.XZ
+        l.endsWith(".lz4") -> CompressorStreamFactory.LZ4_FRAMED
+        l.endsWith(".zst") || l.endsWith(".zstd") || l.endsWith(".tzst") -> CompressorStreamFactory.ZSTANDARD
+        l.endsWith(".lzma") || l.endsWith(".tlz") -> CompressorStreamFactory.LZMA
+        l.endsWith(".z") || l.endsWith(".taz") -> CompressorStreamFactory.Z
+        else -> null
+    }
+
     /** Stream of the (de)compressed tar / single file. */
     private fun openStream(name: String, s: Src): InputStream {
-        val l = name.lowercase()
-        val alg = when {
-            l.endsWith(".gz") || l.endsWith(".tgz") -> CompressorStreamFactory.GZIP
-            l.endsWith(".bz2") || l.endsWith(".tbz2") || l.endsWith(".tbz") -> CompressorStreamFactory.BZIP2
-            l.endsWith(".xz") || l.endsWith(".txz") -> CompressorStreamFactory.XZ
-            else -> null
-        }
+        val alg = compAlg(name.lowercase())
         return if (alg == null) s.counter else BufferedInputStream(CompressorStreamFactory().createCompressorInputStream(alg, BufferedInputStream(s.counter)))
     }
 
-    // ------------------------------------------------------------------ list
-    fun list(src: File, pw: String? = null): List<AEntry> = when (kind(src.name)) {
-        K.ZIP -> try {
-            ZipFile(src, pw?.toCharArray()).use { z -> z.fileHeaders.map { AEntry(it.fileName, it.uncompressedSize, it.isDirectory) } }
-        } catch (e: ZipException) { throw if (e.type == ZipException.Type.WRONG_PASSWORD) NeedPassword(true) else e }
-        K.SEVENZ -> try {
-            (if (pw != null) SevenZFile(src, pw.toCharArray()) else SevenZFile(src)).use { z -> z.entries.map { AEntry(it.name, it.size, it.isDirectory) } }
-        } catch (e: IOException) { throw mapPw(e, pw) }
-        K.RAR -> try {
-            com.github.junrar.Archive(src, pw).use { a -> a.fileHeaders.map { AEntry(it.fileName.replace('\\', '/'), it.fullUnpackSize, it.isDirectory) } }
-        } catch (e: Exception) { throw rarErr(e, pw) }
-        K.TAR -> {
-            val s = Src(src); val r = ArrayList<AEntry>()
-            openStream(src.name, s).use { ins -> TarArchiveInputStream(ins).use { t ->
-                while (true) { val e = t.nextEntry ?: break; r += AEntry(e.name, e.size, e.isDirectory) }
-            } }
-            r
+    /** One face for tar / cpio / ar / arj readers. */
+    private class Rd(val next: () -> ArchiveEntry?, val read: (ByteArray) -> Int, val can: (ArchiveEntry) -> Boolean, val close: () -> Unit)
+
+    private fun reader(k: K, ins: InputStream): Rd = when (k) {
+        K.CPIO -> CpioArchiveInputStream(ins).let { s -> Rd({ s.nextEntry }, { b -> s.read(b) }, { e -> s.canReadEntryData(e) }, { s.close() }) }
+        K.AR -> ArArchiveInputStream(ins).let { s -> Rd({ s.nextEntry }, { b -> s.read(b) }, { e -> s.canReadEntryData(e) }, { s.close() }) }
+        K.ARJ -> ArjArchiveInputStream(ins).let { s -> Rd({ s.nextEntry }, { b -> s.read(b) }, { e -> s.canReadEntryData(e) }, { s.close() }) }
+        else -> TarArchiveInputStream(ins).let { s -> Rd({ s.nextEntry }, { b -> s.read(b) }, { e -> s.canReadEntryData(e) }, { s.close() }) }
+    }
+
+    private fun open7z(f: File, pw: String?): SevenZFile {
+        val ps = if (numRe.matchEntire(f.name) != null) parts(f) else emptyList()
+        if (ps.size > 1) {
+            val ch = MultiReadOnlySeekableByteChannel.forFiles(*ps.toTypedArray())
+            return if (pw != null) SevenZFile(ch, pw.toCharArray()) else SevenZFile(ch)
         }
-        K.SINGLE -> listOf(AEntry(src.nameWithoutExtension, -1, false))
+        return if (pw != null) SevenZFile(f, pw.toCharArray()) else SevenZFile(f)
+    }
+
+    // ------------------------------------------------------------------ list
+    fun list(src: File, pw: String? = null): List<AEntry> = prepared(src) { f, k ->
+        when (k) {
+            K.ZIP -> try {
+                ZipFile(f, pw?.toCharArray()).use { z -> z.fileHeaders.map { AEntry(it.fileName, it.uncompressedSize, it.isDirectory) } }
+            } catch (e: ZipException) { throw if (e.type == ZipException.Type.WRONG_PASSWORD) NeedPassword(true) else e }
+            K.SEVENZ -> try {
+                open7z(f, pw).use { z -> z.entries.map { AEntry(it.name, it.size, it.isDirectory) } }
+            } catch (e: IOException) { throw mapPw(e, pw) }
+            K.RAR -> try {
+                com.github.junrar.Archive(f, pw).use { a -> a.fileHeaders.map { AEntry(it.fileName.replace('\\', '/'), it.fullUnpackSize, it.isDirectory) } }
+            } catch (e: Exception) { throw rarErr(e, pw) }
+            K.TAR, K.CPIO, K.AR, K.ARJ -> {
+                val s = Src(f); val r = ArrayList<AEntry>()
+                val rd = reader(k, openStream(f.name, s))
+                try { while (true) { val e = rd.next() ?: break; r += AEntry(e.name, e.size, e.isDirectory) } } finally { rd.close() }
+                r
+            }
+            K.ISO -> IsoImage(f).nodes().map { AEntry(it.path, it.size, it.dir) }
+            K.CAB -> CabFile(f).files.map { AEntry(it.name, it.size, false) }
+            K.SINGLE -> listOf(AEntry(outName(f), -1, false))
+        }
     }
 
     private fun rarErr(e: Exception, pw: String?): IOException {
@@ -149,30 +267,38 @@ object Archive {
     // --------------------------------------------------------------- extract
     /** [only] = entry names (a folder name takes everything under it). [test] reads everything and writes nothing. */
     fun extract(src: File, dest: File, pw: String? = null, only: Set<String>? = null, test: Boolean = false, progress: (Int) -> Unit = {}) {
-        when (kind(src.name)) {
-            K.ZIP -> extractZip(src, dest, pw, only, test, progress)
-            K.SEVENZ -> extract7z(src, dest, pw, only, test, progress)
-            K.RAR -> extractRar(src, dest, pw, only, test, progress)
-            K.TAR -> {
-                if (!test) dest.mkdirs()
-                val s = Src(src)
-                openStream(src.name, s).use { ins -> TarArchiveInputStream(ins).use { t ->
-                    while (true) {
-                        val e = t.nextEntry ?: break
-                        if (!t.canReadEntryData(e) || !wanted(e.name, only)) continue
-                        if (test) { if (!e.isDirectory) drain { t.read(it) } }
-                        else { val out = safe(dest, e.name); if (e.isDirectory) out.mkdirs() else write(out) { t.read(it) } }
-                        progress(s.pct())
+        prepared(src) { f, k ->
+            when (k) {
+                K.ZIP -> extractZip(f, dest, pw, only, test, progress)
+                K.SEVENZ -> extract7z(f, dest, pw, only, test, progress)
+                K.RAR -> extractRar(f, dest, pw, only, test, progress)
+                K.ISO -> extractIso(f, dest, only, test, progress)
+                K.CAB -> extractCab(f, dest, only, test, progress)
+                K.TAR, K.CPIO, K.AR, K.ARJ -> {
+                    if (!test) dest.mkdirs()
+                    val s = Src(f)
+                    val rd = reader(k, openStream(f.name, s))
+                    try {
+                        while (true) {
+                            val e = rd.next() ?: break
+                            if (!rd.can(e)) { if (k == K.ARJ) throw IOException("Unsupported ARJ compression method"); continue }
+                            if (!wanted(e.name, only)) continue
+                            if (test) { if (!e.isDirectory) drain { rd.read(it) } }
+                            else { val out = safe(dest, e.name); if (e.isDirectory) out.mkdirs() else write(out) { rd.read(it) } }
+                            progress(s.pct())
+                        }
+                    } finally { rd.close() }
+                }
+                K.SINGLE -> {
+                    val s = Src(f)
+                    val nm = outName(f)
+                    openStream(f.name, s).use { i ->
+                        if (test) drain { i.read(it) }
+                        else { dest.mkdirs(); write(safe(dest, nm)) { b -> i.read(b).also { progress(s.pct()) } } }
                     }
-                } }
-            }
-            K.SINGLE -> {
-                val s = Src(src)
-                openStream(src.name, s).use { i ->
-                    if (test) drain { i.read(it) }
-                    else { dest.mkdirs(); write(safe(dest, src.nameWithoutExtension)) { b -> i.read(b).also { progress(s.pct()) } } }
                 }
             }
+            Unit
         }
         progress(100)
     }
@@ -194,7 +320,7 @@ object Archive {
 
     private fun extract7z(src: File, dest: File, pw: String?, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
         try {
-            (if (pw != null) SevenZFile(src, pw.toCharArray()) else SevenZFile(src)).use { z ->
+            open7z(src, pw).use { z ->
                 val total = z.entries.count().coerceAtLeast(1)
                 var i = 0
                 if (!test) dest.mkdirs()
@@ -221,12 +347,41 @@ object Archive {
                 hs.forEachIndexed { i, h ->
                     val name = h.fileName.replace('\\', '/')
                     if (h.isDirectory) { if (!test) safe(dest, name).mkdirs() }
-                    else if (test) a.extractFile(h, object : OutputStream() { override fun write(b: Int) {} override fun write(b: ByteArray, off: Int, len: Int) {} })
+                    else if (test) a.extractFile(h, nullOut)
                     else { val out = safe(dest, name); out.parentFile?.mkdirs(); FileOutputStream(out).use { o -> a.extractFile(h, o) } }
                     progress((i + 1) * 100 / hs.size)
                 }
             }
         } catch (e: Exception) { throw rarErr(e, pw) }
+    }
+
+    private val nullOut = object : OutputStream() { override fun write(b: Int) {} override fun write(b: ByteArray, off: Int, len: Int) {} }
+
+    private fun extractIso(src: File, dest: File, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+        val img = IsoImage(src)
+        val ns = img.nodes().filter { wanted(it.path, only) }
+        val total = ns.sumOf { if (it.dir) 0L else it.size }.coerceAtLeast(1)
+        var done = 0L
+        if (!test) dest.mkdirs()
+        RandomAccessFile(src, "r").use { raf ->
+            for (n in ns) {
+                if (n.dir) { if (!test) safe(dest, n.path).mkdirs(); continue }
+                val tick = { c: Int -> done += c; progress((done * 100 / total).toInt().coerceIn(0, 100)) }
+                if (test) img.copy(raf, n, nullOut, tick)
+                else { val out = safe(dest, n.path); out.parentFile?.mkdirs(); FileOutputStream(out).use { o -> img.copy(raf, n, o, tick) } }
+            }
+        }
+    }
+
+    private fun extractCab(src: File, dest: File, only: Set<String>?, test: Boolean, progress: (Int) -> Unit) {
+        val cab = CabFile(src)
+        val ns = cab.files.filter { wanted(it.name, only) }
+        val total = ns.sumOf { it.size }.coerceAtLeast(1)
+        var done = 0L
+        if (!test) dest.mkdirs()
+        cab.extract(ns, { e ->
+            if (test) nullOut else { val out = safe(dest, e.name); out.parentFile?.mkdirs(); FileOutputStream(out) }
+        }) { c -> done += c; progress((done * 100 / total).toInt().coerceIn(0, 100)) }
     }
 
     // ---------------------------------------------------------------- create
@@ -241,9 +396,9 @@ object Archive {
     }
 
     /** [level]: 0 store, 1 fast, 5 normal, 7 maximum, 9 ultra. [pw] only for zip (AES-256). */
-    fun compress(paths: List<String>, out: File, fmt: Format, level: Int, pw: String? = null, progress: (Int) -> Unit = {}) {
+    fun compress(paths: List<String>, out: File, fmt: Format, level: Int, pw: String? = null, progress: (Int) -> Unit = {}, split: Long = 0L) {
         try {
-            if (fmt == Format.ZIP && pw != null) { zipEncrypted(paths, out, level, pw, progress); return }
+            if (fmt == Format.ZIP && pw != null) { zipEncrypted(paths, out, level, pw, progress); if (split > 0) splitFile(out, split); progress(100); return }
             val fs = files(paths)
             val p = Prog(fs.sumOf { if (it.first.isFile) it.first.length() else 0L }.coerceAtLeast(1), progress)
             when (fmt) {
@@ -280,8 +435,68 @@ object Archive {
                     }
                 }
             }
+            if (split > 0) splitFile(out, split)
             progress(100)
-        } catch (e: Exception) { out.delete(); throw e }
+        } catch (e: Exception) {
+            out.delete()
+            out.parentFile?.listFiles()?.filter { it.name.startsWith(out.name + ".") && it.name.length == out.name.length + 4 }?.forEach { it.delete() }
+            throw e
+        }
+    }
+
+    /** Cuts [f] into f.001, f.002 ... of [size] bytes (7-Zip / ZArchiver convention) and removes the whole file. Does nothing if it already fits. */
+    private fun splitFile(f: File, size: Long) {
+        if (size <= 0 || f.length() <= size) return
+        val b = buffer.get()!!
+        FileInputStream(f).use { i ->
+            var idx = 1
+            while (true) {
+                val part = File(f.parentFile, f.name + ".%03d".format(idx))
+                var left = size; var wrote = 0L
+                FileOutputStream(part).use { o ->
+                    while (left > 0) {
+                        val n = i.read(b, 0, minOf(b.size.toLong(), left).toInt())
+                        if (n < 0) break
+                        o.write(b, 0, n); left -= n; wrote += n
+                    }
+                }
+                if (wrote == 0L) { part.delete(); break }
+                idx++
+                if (left > 0) break
+            }
+        }
+        f.delete()
+    }
+
+    // ------------------------------------------------------------------ edit (zip only)
+    /** Adds files / folders to [zip] (created when missing). */
+    fun addToZip(paths: List<String>, zip: File, pw: String? = null, progress: (Int) -> Unit = {}) {
+        try {
+            ZipFile(zip, pw?.toCharArray()).use { z ->
+                if (zip.exists() && z.isEncrypted && pw == null) throw NeedPassword(false)
+                val prm = ZipParameters().apply {
+                    compressionMethod = CompressionMethod.DEFLATE; compressionLevel = CompressionLevel.NORMAL
+                    if (pw != null) { isEncryptFiles = true; encryptionMethod = EncryptionMethod.AES; aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256 }
+                }
+                paths.forEachIndexed { i, p ->
+                    val f = File(p)
+                    if (f.isDirectory) z.addFolder(f, prm) else z.addFile(f, prm)
+                    progress((i + 1) * 100 / paths.size)
+                }
+            }
+        } catch (e: ZipException) { throw if (e.type == ZipException.Type.WRONG_PASSWORD) NeedPassword(true) else e }
+    }
+
+    /** Removes entries (a folder name removes everything under it) from [zip]. */
+    fun removeFromZip(zip: File, names: Collection<String>, pw: String? = null) {
+        try {
+            ZipFile(zip, pw?.toCharArray()).use { z ->
+                val hit = z.fileHeaders.filter { h -> wanted(h.fileName, names.toSet()) }
+                val leaves = hit.filter { !it.isDirectory }.map { it.fileName }
+                if (leaves.isNotEmpty()) z.removeFiles(leaves)
+                for (d in hit.filter { it.isDirectory }.map { it.fileName }) { try { z.removeFile(d) } catch (_: ZipException) { } }
+            }
+        } catch (e: ZipException) { throw if (e.type == ZipException.Type.WRONG_PASSWORD) NeedPassword(true) else e }
     }
 
     private fun zipEncrypted(paths: List<String>, out: File, level: Int, pw: String, progress: (Int) -> Unit) {
@@ -295,6 +510,225 @@ object Archive {
                 val f = File(p)
                 if (f.isDirectory) z.addFolder(f, prm) else z.addFile(f, prm)
                 progress((i + 1) * 100 / paths.size)
+            }
+        }
+    }
+}
+
+
+// ====================================================================== helpers for the hand-written readers
+private fun u16(b: ByteArray, o: Int): Int = (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
+private fun u32(b: ByteArray, o: Int): Long =
+    (b[o].toLong() and 0xFF) or ((b[o + 1].toLong() and 0xFF) shl 8) or ((b[o + 2].toLong() and 0xFF) shl 16) or ((b[o + 3].toLong() and 0xFF) shl 24)
+
+/** Minimal ISO 9660 reader: Joliet (long Unicode names) first, then Rock Ridge names, then plain 8.3. Also opens .img files that hold an ISO. */
+private class IsoImage(val file: File) {
+    class Node(val path: String, val dir: Boolean, val size: Long, val lba: Long)
+
+    fun nodes(): List<Node> {
+        RandomAccessFile(file, "r").use { raf ->
+            val b = ByteArray(2048)
+            var primary: ByteArray? = null
+            var joliet: ByteArray? = null
+            var sector = 16L
+            while (sector < 48) {
+                raf.seek(sector * 2048)
+                if (raf.read(b) < 2048) break
+                val sig = b[1] == 'C'.code.toByte() && b[2] == 'D'.code.toByte() && b[3] == '0'.code.toByte() && b[4] == '0'.code.toByte() && b[5] == '1'.code.toByte()
+                if (!sig) break
+                val type = b[0].toInt() and 0xFF
+                if (type == 255) break
+                if (type == 1 && primary == null) primary = b.copyOf()
+                if (type == 2 && b[88] == 0x25.toByte() && b[89] == 0x2F.toByte() && (b[90] == 0x40.toByte() || b[90] == 0x43.toByte() || b[90] == 0x45.toByte())) joliet = b.copyOf()
+                sector++
+            }
+            val vd = joliet ?: primary ?: throw IOException("Not an ISO 9660 image (UDF-only and raw disk images are not supported)")
+            val jol = vd === joliet
+            val out = ArrayList<Node>()
+            val seen = HashSet<Long>()
+
+            fun walk(lba: Long, len: Long, prefix: String, depth: Int) {
+                if (depth > 40 || out.size > 300000 || !seen.add(lba)) return
+                val data = ByteArray(len.coerceIn(0L, 64L shl 20).toInt())
+                raf.seek(lba * 2048)
+                raf.readFully(data)
+                var p = 0
+                while (p < data.size) {
+                    val rl = data[p].toInt() and 0xFF
+                    if (rl == 0) { p = (p / 2048 + 1) * 2048; continue }
+                    if (rl < 34 || p + rl > data.size) break
+                    val elba = u32(data, p + 2); val esize = u32(data, p + 10)
+                    val isDir = (data[p + 25].toInt() and 2) != 0
+                    val nl = data[p + 32].toInt() and 0xFF
+                    val first = data[p + 33].toInt()
+                    if (!(nl == 1 && (first == 0 || first == 1)) && p + 33 + nl <= data.size) {
+                        var name: String
+                        if (jol) name = String(data, p + 33, nl, Charsets.UTF_16BE)
+                        else {
+                            name = String(data, p + 33, nl, Charsets.ISO_8859_1)
+                            // Rock Ridge "NM" entries live after the (padded) name
+                            var rr: String? = null
+                            var q = p + 33 + nl + (if (nl % 2 == 0) 1 else 0)
+                            val end = p + rl
+                            while (q + 4 <= end) {
+                                val el = data[q + 2].toInt() and 0xFF
+                                if (el < 4 || q + el > end) break
+                                if (data[q] == 'N'.code.toByte() && data[q + 1] == 'M'.code.toByte() && el > 5) rr = (rr ?: "") + String(data, q + 5, el - 5, Charsets.UTF_8)
+                                q += el
+                            }
+                            if (rr != null) name = rr
+                            else { name = name.substringBefore(';'); if (name.endsWith(".")) name = name.dropLast(1) }
+                        }
+                        name = name.replace('/', '_')
+                        val path = prefix + name
+                        if (isDir) { out += Node("$path/", true, 0, elba); walk(elba, esize, "$path/", depth + 1) }
+                        else out += Node(path, false, esize, elba)
+                    }
+                    p += rl
+                }
+            }
+            walk(u32(vd, 156 + 2), u32(vd, 156 + 10), "", 0)
+            return out
+        }
+    }
+
+    fun copy(raf: RandomAccessFile, n: Node, o: OutputStream, tick: (Int) -> Unit) {
+        val buf = ByteArray(65536)
+        raf.seek(n.lba * 2048)
+        var left = n.size
+        while (left > 0) {
+            val r = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (r < 0) throw IOException("Image is truncated")
+            o.write(buf, 0, r); left -= r; tick(r)
+        }
+    }
+}
+
+/** Minimal Microsoft CAB reader: stored and MSZIP folders (LZX / Quantum cabinets are rejected with a clear message). Single-cabinet only. */
+private class CabFile(val file: File) {
+    class Fol(val off: Long, val blocks: Int, val type: Int)
+    class Ent(val name: String, val size: Long, val folder: Int, val off: Long)
+
+    val folders = ArrayList<Fol>()
+    val files = ArrayList<Ent>()
+    private var dataRes = 0
+
+    init {
+        RandomAccessFile(file, "r").use { r ->
+            val h = ByteArray(36)
+            r.readFully(h)
+            if (h[0] != 'M'.code.toByte() || h[1] != 'S'.code.toByte() || h[2] != 'C'.code.toByte() || h[3] != 'F'.code.toByte()) throw IOException("Not a CAB file")
+            val coffFiles = u32(h, 16); val nFol = u16(h, 26); val nFiles = u16(h, 28); val flags = u16(h, 30)
+            if ((flags and 3) != 0) throw IOException("Multi-part CAB is not supported")
+            var folRes = 0
+            if ((flags and 4) != 0) {
+                val x = ByteArray(4); r.readFully(x)
+                folRes = x[2].toInt() and 0xFF; dataRes = x[3].toInt() and 0xFF
+                r.skipBytes(u16(x, 0))
+            }
+            for (i in 0 until nFol) {
+                val x = ByteArray(8); r.readFully(x)
+                folders += Fol(u32(x, 0), u16(x, 4), u16(x, 6) and 0x0F)
+                if (folRes > 0) r.skipBytes(folRes)
+            }
+            r.seek(coffFiles)
+            for (i in 0 until nFiles) {
+                val x = ByteArray(16); r.readFully(x)
+                val fi = u16(x, 8); val attr = u16(x, 14)
+                val nb = ByteArrayOutputStream()
+                while (true) { val c = r.read(); if (c <= 0) break; nb.write(c) }
+                if (fi >= 0xFFFD) throw IOException("Multi-part CAB is not supported")
+                val name = String(nb.toByteArray(), if ((attr and 0x80) != 0) Charsets.UTF_8 else Charsets.ISO_8859_1).replace('\\', '/')
+                files += Ent(name, u32(x, 0), fi, u32(x, 4))
+            }
+        }
+    }
+
+    /** Streams the decompressed bytes of one CAB folder. */
+    private inner class FolderStream(val r: RandomAccessFile, val fol: Fol) : InputStream() {
+        private var next = 0
+        private var at = fol.off
+        private var buf = ByteArray(0)
+        private var p = 0
+        private var dict: ByteArray? = null
+        private val inf = Inflater(true)
+
+        override fun read(): Int { val one = ByteArray(1); return if (read(one, 0, 1) < 0) -1 else (one[0].toInt() and 0xFF) }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            while (p >= buf.size) { if (!fill()) return -1 }
+            val n = minOf(len, buf.size - p)
+            System.arraycopy(buf, p, b, off, n)
+            p += n
+            return n
+        }
+
+        private fun fill(): Boolean {
+            if (next >= fol.blocks) return false
+            r.seek(at)
+            val h = ByteArray(8); r.readFully(h)
+            val cb = u16(h, 4); val cu = u16(h, 6)
+            if (dataRes > 0) r.skipBytes(dataRes)
+            val d = ByteArray(cb); r.readFully(d)
+            at = r.filePointer; next++
+            buf = when (fol.type) {
+                0 -> d
+                1 -> mszip(d, cu)
+                else -> throw IOException("This CAB uses LZX / Quantum compression (only stored and MSZIP cabinets are supported)")
+            }
+            p = 0
+            return true
+        }
+
+        private fun mszip(d: ByteArray, cu: Int): ByteArray {
+            if (d.size < 2 || d[0] != 'C'.code.toByte() || d[1] != 'K'.code.toByte()) throw IOException("Corrupt CAB block")
+            inf.reset()
+            val dc = dict
+            if (dc != null) { try { inf.setDictionary(dc) } catch (_: IllegalArgumentException) { } }
+            inf.setInput(d, 2, d.size - 2)
+            val out = ByteArray(cu)
+            var n = 0
+            try {
+                while (n < cu) {
+                    val k = inf.inflate(out, n, cu - n)
+                    if (k == 0 && (inf.finished() || inf.needsInput())) break
+                    n += k
+                }
+            } catch (e: DataFormatException) { throw IOException("Corrupt CAB data") }
+            if (n != cu) throw IOException("Corrupt CAB data")
+            dict = out
+            return out
+        }
+
+        override fun close() { inf.end() }
+    }
+
+    /** [open] returns where an entry goes (null = skip it); [tick] gets the bytes written. */
+    fun extract(sel: List<Ent>, open: (Ent) -> OutputStream?, tick: (Int) -> Unit) {
+        RandomAccessFile(file, "r").use { r ->
+            val buf = ByteArray(65536)
+            for ((fi, group) in sel.groupBy { it.folder }) {
+                if (fi < 0 || fi >= folders.size) continue
+                val fs = FolderStream(r, folders[fi])
+                try {
+                    var pos = 0L
+                    for (e in group.sortedBy { it.off }) {
+                        if (e.off < pos) continue
+                        var skip = e.off - pos
+                        while (skip > 0) { val n = fs.read(buf, 0, minOf(buf.size.toLong(), skip).toInt()); if (n < 0) throw IOException("CAB is truncated"); skip -= n }
+                        pos = e.off
+                        val o = open(e)
+                        var left = e.size
+                        try {
+                            while (left > 0) {
+                                val n = fs.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                                if (n < 0) throw IOException("CAB is truncated")
+                                o?.write(buf, 0, n); left -= n; tick(n)
+                            }
+                        } finally { if (o is FileOutputStream) o.close() }
+                        pos += e.size
+                    }
+                } finally { fs.close() }
             }
         }
     }
