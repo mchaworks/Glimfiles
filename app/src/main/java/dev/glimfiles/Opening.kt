@@ -35,7 +35,7 @@ object Opening {
     private val flyP = PathInterpolator(0.30f, 0f, 0.10f, 1f)
     private val flyS = PathInterpolator(0.30f, 0f, 0.10f, 1f)
     /** How far the arc bulges sideways, as a share of the start-to-target distance. */
-    private const val BOW = 0.16f
+    private const val BOW = 0.07f
 
     fun play(p: SplashScreenViewProvider, content: List<View>, logo: View? = null, pill: View? = null) {
         if (!Feel.animationsOn(p.view.context)) { p.remove(); return }
